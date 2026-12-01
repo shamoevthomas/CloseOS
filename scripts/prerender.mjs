@@ -26,6 +26,10 @@ const PORT = 4173
 // N'ajoutez pas de route ici : ajoutez-la au manifeste.
 const ROUTES = PRERENDER_ROUTES
 
+// Scripts externes déclarés dans le gabarit (index.html construit) : seuls ceux-là ont leur
+// place dans le HTML prérendu. Tout autre <script src> a été injecté au rendu.
+const TEMPLATE_SCRIPT_SRCS = [...readFileSync(join(DIST, 'index.html'), 'utf-8').matchAll(/<script[^>]*\ssrc="([^"]+)"/g)].map((m) => m[1])
+
 // Serve dist/ folder as a static HTTP server
 function startServer() {
   return new Promise((resolve) => {
@@ -157,6 +161,22 @@ async function prerender() {
 
     // Small extra delay for any remaining async effects
     await new Promise((r) => setTimeout(r, 500))
+
+    // Retire ce que le navigateur a injecté pendant le rendu (Promotekit, Google Sign-In,
+    // widget chatbot…). Sinon ces scripts sont figés dans le HTML ET réinjectés au chargement :
+    // double exécution (« Identifier 'parsed_host_name' has already been declared »),
+    // double bouton Google, double widget.
+    await page.evaluate((templateSrcs) => {
+      const keep = new Set(templateSrcs)
+      const seenSrc = new Set()
+      document.querySelectorAll('script[src]').forEach((s) => {
+        const src = s.getAttribute('src') || ''
+        const isBundle = src.startsWith('/assets/')
+        if ((!keep.has(src) && !isBundle) || seenSrc.has(src)) s.remove()
+        else seenSrc.add(src)
+      })
+      document.querySelectorAll('[id^="chatbot-widget"], [id^="credential_picker"], .cky-consent-container, .cky-modal, .cky-btn-revisit-wrapper').forEach((el) => el.remove())
+    }, TEMPLATE_SCRIPT_SRCS)
 
     // Get the full rendered HTML
     const html = await page.content()

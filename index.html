@@ -321,44 +321,6 @@
     </div>
   </noscript>
   <script type="module" src="/src/main.tsx"></script>
-  <!-- Custom Tracking Script (deferred to avoid blocking render) -->
-  <script>
-    (function () {
-      var d = "closeos.fr";
-      var u = "https://yydewzqxvteemubkdmrh.supabase.co/functions/v1/track";
-      var s = sessionStorage.getItem("_tk_sid") || Math.random().toString(36).slice(2);
-      sessionStorage.setItem("_tk_sid", s);
-      var cc = "";
-      fetch("https://get.geojs.io/v1/ip/country.json").then(function (r) { return r.json(); }).then(function (d) { cc = d.country || ""; }).catch(function () { });
-      function send(data) {
-        if (cc) data.country = cc;
-        var b = JSON.stringify(data);
-        if (navigator.sendBeacon) { navigator.sendBeacon(u, new Blob([b], { type: "text/plain" })); }
-        else { fetch(u, { method: "POST", headers: { "Content-Type": "text/plain" }, body: b, keepalive: true }).catch(function () { }); }
-      }
-      function t() {
-        var q = new URLSearchParams(location.search);
-        send({
-          domain: d, path: location.pathname, referrer: document.referrer,
-          screen_width: screen.width, session_id: s,
-          utm_source: q.get("utm_source") || "", utm_medium: q.get("utm_medium") || "", utm_campaign: q.get("utm_campaign") || ""
-        });
-      }
-      if (document.readyState === "complete") { t(); } else { window.addEventListener("load", t); }
-      var p = history.pushState;
-      history.pushState = function () { p.apply(history, arguments); t(); };
-      window.addEventListener("popstate", t);
-      document.addEventListener("click", function (e) {
-        var el = e.target.closest("button,a,[role=button],[data-track]");
-        if (!el) return;
-        var txt = (el.innerText || "").trim().slice(0, 80);
-        send({
-          domain: d, path: location.pathname, session_id: s, type: "event",
-          event_name: "click", element_tag: el.tagName.toLowerCase(), element_text: txt
-        });
-      }, true);
-    })();
-  </script>
 </body>
 
 </html>

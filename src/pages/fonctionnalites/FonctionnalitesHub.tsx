@@ -33,49 +33,49 @@ const features = [
     title: 'Callroom intégrée',
     description:
       "Passez vos appels directement depuis CloseOS, avec enregistrement d'appels et cockpit de session.",
-    link: null,
+    link: '/sales#features',
   },
   {
     icon: FileText,
     title: 'Facturation automatique',
     description:
       'Générez et envoyez vos factures automatiquement. Connectée à Stripe pour les paiements en ligne.',
-    link: null,
+    link: '/sales#features',
   },
   {
     icon: BarChart3,
     title: 'KPIs & Dashboard',
     description:
       'Suivez votre taux de closing, chiffre d\'affaires, objectifs et performances en temps réel.',
-    link: null,
+    link: '/sales#features',
   },
   {
     icon: Calendar,
     title: 'Booking & Agenda',
     description:
       "Agenda intégré avec booking en ligne. Synchronisé avec Google Calendar. Intégrable sur n'importe quel site.",
-    link: null,
+    link: '/sales#features',
   },
   {
     icon: Users,
     title: "Gestion d'équipe",
     description:
       'Gérez vos closers, setters et admins. Attribution des leads, KPIs individuels, onboarding automatisé. Disponible avec CloseOS Business.',
-    link: null,
+    link: '/business#roles',
   },
   {
     icon: Rocket,
     title: "Campagnes d'acquisition",
     description:
       "Créez et suivez vos campagnes d'acquisition avec tracking UTM et analytics. Disponible avec Solo et Business + Acquisition.",
-    link: null,
+    link: '/business#features',
   },
   {
     icon: Puzzle,
     title: 'Intégrations',
     description:
       'Connectez CloseOS à vos outils : HubSpot, Pipedrive, GoHighLevel, Airtable, Systeme.io, iClosed, Zapier, Make, n8n et plus.',
-    link: null,
+    link: '/business#integrations',
   },
   {
     icon: PenTool,
@@ -325,11 +325,7 @@ export default function FonctionnalitesHub() {
                       En savoir plus
                       <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
                     </span>
-                  ) : (
-                    <span className="mt-4 inline-block text-xs font-medium text-slate-500">
-                      Bientôt
-                    </span>
-                  )}
+                  ) : null}
                 </div>
               );
 

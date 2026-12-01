@@ -134,12 +134,12 @@ import { BusinessAuthProvider, useBusinessAuth } from './business/contexts/Busin
 import { BusinessProspectsProvider } from './business/contexts/BusinessProspectsContext'
 import { BusinessGoogleCalendarProvider } from './business/contexts/BusinessGoogleCalendarContext'
 import { BusinessChannelPromptProvider } from './business/contexts/BusinessChannelPromptContext'
-import { BusinessLayout } from './business/layouts/BusinessLayout'
-import BusinessLogin from './business/pages/BusinessLogin'
-import BusinessRegister from './business/pages/BusinessRegister'
-import { BusinessInvitation } from './business/pages/BusinessInvitation'
-import { BusinessOnboardingModal } from './business/components/BusinessOnboardingModal'
-import { BusinessWhatsNewModal } from './business/components/BusinessWhatsNewModal'
+// Espace Business : chargé à la demande (évite d'alourdir les pages publiques)
+const BusinessLayout = lazy(() => import('./business/layouts/BusinessLayout').then(m => ({ default: m.BusinessLayout })))
+const BusinessLogin = lazy(() => import('./business/pages/BusinessLogin'))
+const BusinessInvitation = lazy(() => import('./business/pages/BusinessInvitation').then(m => ({ default: m.BusinessInvitation })))
+const BusinessOnboardingModal = lazy(() => import('./business/components/BusinessOnboardingModal').then(m => ({ default: m.BusinessOnboardingModal })))
+const BusinessWhatsNewModal = lazy(() => import('./business/components/BusinessWhatsNewModal').then(m => ({ default: m.BusinessWhatsNewModal })))
 import { WhatsNewV5Modal } from './components/WhatsNewV5Modal'
 import { BusinessLangWrapper } from './business/i18n/BusinessLangWrapper'
 
@@ -769,9 +769,21 @@ function AuthenticatedApp() {
 
 import { SiteAnalytics } from './components/SiteAnalytics'
 
+// Haut de page à chaque changement de page ; si l'URL vise une section (/business#crm),
+// on attend que la page (chargée à la demande) l'affiche puis on y descend.
 function ScrollToTop() {
-  const { pathname } = useLocation()
-  useEffect(() => { window.scrollTo(0, 0) }, [pathname])
+  const { pathname, hash } = useLocation()
+  useEffect(() => {
+    if (!hash) { window.scrollTo(0, 0); return }
+    const id = decodeURIComponent(hash.slice(1))
+    let tries = 0
+    const timer = window.setInterval(() => {
+      const el = document.getElementById(id)
+      if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'start' }); window.clearInterval(timer) }
+      else if (++tries > 40) window.clearInterval(timer)
+    }, 100)
+    return () => window.clearInterval(timer)
+  }, [pathname, hash])
   return null
 }
 
