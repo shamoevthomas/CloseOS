@@ -108,6 +108,41 @@ async function countSubscribed(api) {
   } catch { return null }
 }
 
+// Tous les contacts (pagination par curseur côté Plunk : 100 par page). Plafond de sécurité : 20 000.
+async function allContacts(api, status) {
+  const out = []
+  let cursor
+  for (let i = 0; i < 200; i++) {
+    const q = new URLSearchParams({ limit: '100' })
+    if (status) q.set('status', status)
+    if (cursor) q.set('cursor', cursor)
+    const d = await api('GET', `/contacts?${q}`)
+    const list = d.data || d.contacts || []
+    out.push(...list)
+    if (!d.hasMore || !d.cursor || !list.length) break
+    cursor = d.cursor
+  }
+  return out
+}
+
+// Tous les membres d'un segment (pagination par page côté Plunk : 100 par page).
+async function allSegmentMembers(api, id) {
+  const out = []
+  for (let page = 1; page <= 200; page++) {
+    const d = await api('GET', `/segments/${id}/contacts?page=${page}&pageSize=100`)
+    const list = d.data || []
+    out.push(...list)
+    if (!list.length || page >= (d.totalPages || 1)) break
+  }
+  return out
+}
+
+async function inBatches(list, size, fn) {
+  for (let i = 0; i < list.length; i += size) await fn(list.slice(i, i + size))
+}
+
+const resume = (c) => ({ email: c.email, abonne: c.subscribed, nom: (c.data && (c.data.nom || [c.data.prenom, c.data.nom_famille].filter(Boolean).join(' '))) || undefined })
+
 async function segmentSize(api, id) {
   try {
     const s = unwrap(await api('GET', `/segments/${id}`))
@@ -274,16 +309,98 @@ const impl = {
   },
 
   async plunk_chercher_contacts({ api, sp }, a) {
+    // tout = true : toute la base d'un coup (emails + nom + statut), sans la limite de 100.
+    if (a.tout) {
+      const list = await allContacts(api, a.statut ? String(a.statut) : undefined)
+      const q = a.recherche ? String(a.recherche).toLowerCase() : ''
+      const filtered = q ? list.filter((c) => String(c.email).toLowerCase().includes(q)) : list
+      return { espace: sp.label, total: filtered.length, contacts: filtered.map(resume) }
+    }
     const q = new URLSearchParams({ limit: String(Math.min(Number(a.nombre) || 20, 100)) })
     if (a.recherche) q.set('search', String(a.recherche))
     if (a.statut) q.set('status', String(a.statut))
+    if (a.curseur) q.set('cursor', String(a.curseur))
     const d = await api('GET', `/contacts?${q}`)
     const list = d.contacts || d.data || d.items || []
     return {
-      total: d.total ?? undefined,
+      total: d.total || undefined,
       contacts: list.map((c) => ({ id: c.id, email: c.email, abonne: c.subscribed, donnees: c.data || undefined, cree_le: c.createdAt })),
-      total_abonnes: a.recherche ? undefined : await countSubscribed(api),
+      page_suivante: d.hasMore && d.cursor ? { curseur: d.cursor, note: 'Rappelle l’outil avec ce curseur pour la suite, ou tout: true pour tout avoir.' } : undefined,
+      total_abonnes: a.recherche || a.curseur ? undefined : await countSubscribed(api),
     }
+  },
+
+  async plunk_voir_liste({ api, sp }, a) {
+    if (!a.segment_id) throw new Error('segment_id obligatoire')
+    const seg = unwrap(await api('GET', `/segments/${a.segment_id}`))
+    const members = await allSegmentMembers(api, a.segment_id)
+    return {
+      espace: sp.label, liste: seg.name, segment_id: a.segment_id, type: seg.type,
+      membres: members.length,
+      abonnes: members.filter((c) => c.subscribed).length,
+      contacts: members.map(resume),
+    }
+  },
+
+  async plunk_retirer_de_liste({ api, sp }, a) {
+    if (!a.segment_id) throw new Error('segment_id obligatoire')
+    let emails = parseEmails(a.emails || [])
+    // Retirer aussi tous les membres d'une autre liste (ex. « retire de Tous les contacts ceux de la liste X »).
+    if (a.retirer_membres_de) {
+      const other = await allSegmentMembers(api, a.retirer_membres_de)
+      emails = [...new Set([...emails, ...other.map((c) => String(c.email).toLowerCase())])]
+    }
+    if (!emails.length) throw new Error('Aucune adresse à retirer (emails ou retirer_membres_de)')
+    let removed = 0
+    await inBatches(emails, 500, async (part) => {
+      const r = unwrap(await api('DELETE', `/segments/${a.segment_id}/members`, { emails: part }))
+      removed += Number(r && r.removed) || 0
+    })
+    return { espace: sp.label, segment_id: a.segment_id, adresses_demandees: emails.length, retires: removed, membres_restants: await segmentSize(api, a.segment_id) }
+  },
+
+  async plunk_creer_liste({ api, sp }, a) {
+    if (!a.nom) throw new Error('nom obligatoire')
+    // Base : une liste existante, ou tous les abonnés de l'espace.
+    let base = a.depuis_segment_id ? await allSegmentMembers(api, a.depuis_segment_id) : await allContacts(api, 'subscribed')
+    if (a.depuis_segment_id) base = base.filter((c) => c.subscribed)
+    const excl = new Set(parseEmails(a.exclure_emails || []))
+    for (const id of [].concat(a.exclure_segments || [])) {
+      for (const c of await allSegmentMembers(api, id)) excl.add(String(c.email).toLowerCase())
+    }
+    const cond = a.exclure_si_donnee && typeof a.exclure_si_donnee === 'object' ? Object.entries(a.exclure_si_donnee) : []
+    const keep = base.filter((c) => {
+      if (excl.has(String(c.email).toLowerCase())) return false
+      if (cond.some(([k, v]) => c.data && String(c.data[k] ?? '') === String(v))) return false
+      return true
+    })
+    const emails = [...new Set(keep.map((c) => String(c.email).toLowerCase()))]
+    if (!emails.length) throw new Error('La liste serait vide après exclusions : rien créé.')
+    const seg = unwrap(await api('POST', '/segments', {
+      name: String(a.nom).slice(0, 100),
+      description: a.description ? String(a.description) : 'Liste créée depuis Claude (connecteur MCP Plunk)',
+      type: 'STATIC',
+    }))
+    await inBatches(emails, 500, (part) => api('POST', `/segments/${seg.id}/members`, { emails: part, createMissing: false, subscribed: true }))
+    return {
+      espace: sp.label, segment_id: seg.id, nom: seg.name,
+      base: a.depuis_segment_id ? `liste ${a.depuis_segment_id}` : 'tous les abonnés',
+      base_contacts: base.length, exclus: base.length - emails.length,
+      membres: await segmentSize(api, seg.id),
+    }
+  },
+
+  async plunk_reabonner_contact({ api, sp }, a) {
+    const emails = parseEmails(a.emails)
+    if (!emails.length) throw new Error('Aucune adresse fournie')
+    const found = await api('POST', '/contacts/lookup', { emails })
+    const list = found.contacts || found.data || (Array.isArray(found) ? found : [])
+    const out = []
+    for (const c of list) {
+      try { await api('PATCH', `/contacts/${c.id}`, { subscribed: true }); out.push({ email: c.email, ok: true }) }
+      catch (e) { out.push({ email: c.email, ok: false, erreur: e.message }) }
+    }
+    return { reabonnes: out, introuvables: emails.filter((e) => !list.some((c) => String(c.email).toLowerCase() === e)) }
   },
 
   async plunk_ajouter_contacts({ api, sp }, a) {
@@ -291,7 +408,7 @@ const impl = {
     const bad = emails.filter((e) => !EMAIL_RE.test(e))
     if (bad.length) throw new Error(`Adresses invalides : ${bad.slice(0, 10).join(', ')}`)
     if (!emails.length) throw new Error('Aucune adresse fournie')
-    if (emails.length > 200) throw new Error('200 adresses maximum par appel : pour plus, importe un CSV dans Plunk.')
+    if (emails.length > 1000) throw new Error('1000 adresses maximum par appel : découpe en plusieurs appels.')
     const done = []
     for (const email of emails) {
       try {
@@ -422,12 +539,44 @@ const TOOLS = [
   },
   {
     name: 'plunk_chercher_contacts',
-    description: 'Cherche des contacts dans Plunk (par email) et donne le nombre total d’abonnés.',
-    inputSchema: obj({ recherche: str('Texte ou email à chercher'), statut: str('subscribed | unsubscribed | snoozed'), nombre: { type: 'number', description: 'Nombre max (défaut 20)' } }),
+    description: 'Cherche des contacts dans Plunk et donne le nombre total d’abonnés. Par défaut une page (100 max, avec curseur pour la suite) ; tout: true renvoie toute la base d’un coup (email, nom, statut).',
+    inputSchema: obj({
+      recherche: str('Texte ou email à chercher'),
+      statut: str('subscribed | unsubscribed | snoozed'),
+      nombre: { type: 'number', description: 'Taille de page (défaut 20, max 100)' },
+      curseur: str('Curseur page_suivante renvoyé par l’appel précédent'),
+      tout: bool('true = tous les contacts, sans limite de 100'),
+    }),
+  },
+  {
+    name: 'plunk_voir_liste',
+    description: 'Montre tous les membres d’une liste (segment), sans limite de 100 : email, nom, abonné ou non.',
+    inputSchema: obj({ segment_id: str('Id de la liste (voir plunk_lister_segments)') }, ['segment_id']),
+  },
+  {
+    name: 'plunk_retirer_de_liste',
+    description: 'Retire des contacts d’une liste statique (ils restent dans la base et abonnés). Par adresses, et/ou en retirant tous les membres d’une autre liste (retirer_membres_de).',
+    inputSchema: obj({
+      segment_id: str('Liste à modifier'),
+      emails: { description: 'Email(s) à retirer', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+      retirer_membres_de: str('Facultatif : id d’une autre liste dont tous les membres sont retirés'),
+    }, ['segment_id']),
+  },
+  {
+    name: 'plunk_creer_liste',
+    description: 'Crée une liste statique à partir de tous les abonnés (ou d’une liste existante), avec exclusions : adresses, membres d’autres listes, ou contacts ayant une donnée précise (ex. {"reabonne":"2026-12-01"}). Exemple : « tout le monde sauf les réabonnés ». Pratique pour cibler une campagne.',
+    inputSchema: obj({
+      nom: str('Nom de la nouvelle liste'),
+      description: str('Description facultative'),
+      depuis_segment_id: str('Facultatif : partir de cette liste au lieu de tous les abonnés'),
+      exclure_emails: { description: 'Adresses à exclure', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+      exclure_segments: { type: 'array', items: { type: 'string' }, description: 'Ids de listes dont les membres sont exclus' },
+      exclure_si_donnee: { type: 'object', description: 'Exclut les contacts dont la donnée vaut cette valeur, ex. {"reabonne":"2026-12-01"}' },
+    }, ['nom']),
   },
   {
     name: 'plunk_ajouter_contacts',
-    description: 'Ajoute des contacts (200 max par appel), éventuellement dans un segment. Uniquement des personnes qui ont accepté de recevoir tes emails.',
+    description: 'Ajoute des contacts (1000 max par appel), éventuellement dans un segment. Uniquement des personnes qui ont accepté de recevoir tes emails.',
     inputSchema: obj({
       emails: { description: 'Liste d’emails', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
       abonne: bool('Abonné à la newsletter (défaut true)'),
@@ -438,6 +587,11 @@ const TOOLS = [
   {
     name: 'plunk_desabonner_contact',
     description: 'Désabonne une ou plusieurs adresses de la newsletter.',
+    inputSchema: obj({ emails: { description: 'Email(s)', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] } }, ['emails']),
+  },
+  {
+    name: 'plunk_reabonner_contact',
+    description: 'Réabonne une ou plusieurs adresses (inverse de plunk_desabonner_contact).',
     inputSchema: obj({ emails: { description: 'Email(s)', anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] } }, ['emails']),
   },
   {
