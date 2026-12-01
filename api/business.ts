@@ -1605,15 +1605,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (action === 'contacted-reminders-list') {
         const { data, error } = await supabase
           .from('business_contacted_reminders')
-          .select('id, days, is_active')
+          .select('id, days, is_active, kind')
           .eq('business_owner_id', ownerId)
           .order('days', { ascending: true })
         if (error) return res.status(500).json({ error: error.message })
         return res.status(200).json({ reminders: data || [] })
       }
 
-      // save — set semantics avec diff (préserve les lignes inchangées et leurs logs anti-doublon)
+      // save — set semantics avec diff (préserve les lignes inchangées et leurs logs anti-doublon),
+      // séquence par séquence : 'message' (défaut) ou 'call' (relances d'appel).
       if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
+      const kind: 'message' | 'call' = req.body?.kind === 'call' ? 'call' : 'message'
       const rawDays: any[] = Array.isArray(req.body?.days) ? req.body.days : []
       const days: number[] = Array.from(new Set<number>(
         rawDays.map((d) => Math.floor(Number(d))).filter((d) => Number.isFinite(d) && d >= 1 && d <= 60)
@@ -1623,16 +1625,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         .from('business_contacted_reminders')
         .select('id, days')
         .eq('business_owner_id', ownerId)
+        .eq('kind', kind)
       const existingDays = new Set((existing || []).map((r: any) => r.days))
       const newSet = new Set(days)
       const toDelete = (existing || []).filter((r: any) => !newSet.has(r.days)).map((r: any) => r.id)
-      const toInsert = days.filter(d => !existingDays.has(d)).map(d => ({ business_owner_id: ownerId, days: d }))
+      const toInsert = days.filter(d => !existingDays.has(d)).map(d => ({ business_owner_id: ownerId, days: d, kind }))
       if (toDelete.length) await supabase.from('business_contacted_reminders').delete().in('id', toDelete)
       if (toInsert.length) {
         const { error: insErr } = await supabase.from('business_contacted_reminders').insert(toInsert)
         if (insErr) return res.status(500).json({ error: insErr.message })
       }
-      return res.status(200).json({ ok: true, days })
+      return res.status(200).json({ ok: true, days, kind })
     }
 
     // ─── Relances "No Show" (emails au prospect, max 7) ───

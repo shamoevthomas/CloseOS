@@ -32,8 +32,8 @@ export interface BusinessProspect {
   discussion_next_at?: string | null
   discussion_email_sent?: boolean
   // Canal de contact (pop-up « à l'écrit / vocal / mail ») — cf. lib/contactChannels.ts
-  first_contact_channel?: 'written' | 'voice' | 'email' | null
-  relance_channels?: ('written' | 'voice' | 'email' | null)[]
+  first_contact_channel?: 'written' | 'voice' | 'email' | 'call' | null
+  relance_channels?: ('written' | 'voice' | 'email' | 'call' | null)[]
   formula_id?: string
   payment_type?: 'once' | 'installments' | 'cash' | 'comptant'
   installments?: number

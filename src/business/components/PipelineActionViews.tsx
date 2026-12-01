@@ -4,7 +4,8 @@ import { cn } from '../../lib/utils'
 import { supabase } from '../../lib/supabase'
 import { fromUTC } from '../../lib/timezone'
 import type { BusinessProspect } from '../contexts/BusinessProspectsContext'
-import { computeRelanceBadge, relanceLabel } from '../hooks/useContactedReminders'
+import { prospectRelanceBadge, relanceLabel, type RelanceDelays } from '../hooks/useContactedReminders'
+import { relanceKindOf } from '../lib/contactChannels'
 
 // Vues « Agenda des actions » et « Calendrier » du pipeline : chaque prospect (déjà filtré par le pipeline)
 // est placé à la date de sa prochaine action — relance « Contacté », suivi de discussion, RDV, rappel.
@@ -23,7 +24,7 @@ interface ActionEvent {
 
 interface CommonProps {
   prospects: BusinessProspect[]
-  delays: number[]
+  delays: RelanceDelays
   ownerId: string
   userId?: string
   teamMemberId?: string | null
@@ -90,10 +91,10 @@ function useActionEvents({ prospects, delays, ownerId, userId, teamMemberId, isT
 
     for (const p of prospects) {
       if (p.stage === 'contacted' && !p.responded_at) {
-        const badge = computeRelanceBadge(p.contacted_at, p.last_relance_at, delays, p.relance_step)
+        const badge = prospectRelanceBadge(p, delays)
         if (badge) {
           const l = local(badge.dueAt)
-          events.push({ key: `r-${p.id}`, prospect: p, kind: 'relance', date: l.date, time: null, ts: badge.dueAt, label: relanceLabel(badge.number, fr) })
+          events.push({ key: `r-${p.id}`, prospect: p, kind: 'relance', date: l.date, time: null, ts: badge.dueAt, label: relanceLabel(badge.number, fr, relanceKindOf(p)) })
         }
       }
       if (p.stage === 'contacted' && p.responded_at && p.discussion_next_at) {

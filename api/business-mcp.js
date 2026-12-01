@@ -728,12 +728,12 @@ const impl = {
    */
   async prospect_relance_done(ctx, a) {
     if (!a.id) throw new Error('id requis.')
-    const p = await ownedProspect(ctx, a.id, 'id,stage,relance_step,relance_channels')
+    const p = await ownedProspect(ctx, a.id, 'id,stage,relance_step,relance_channels,first_contact_channel')
     if (p.stage !== 'contacted') {
       throw new Error(`Le prospect est en stage « ${p.stage} » : les relances ne courent qu'en « contacted ».`)
     }
     const step = p.relance_step || 0
-    const canal = a.channel || 'whatsapp'
+    const canal = a.channel || (p.first_contact_channel === 'call' ? 'call' : 'whatsapp')
     const canaux = Array.isArray(p.relance_channels) ? [...p.relance_channels] : []
     while (canaux.length < step) canaux.push(null)
     canaux[step] = canal
@@ -1516,30 +1516,32 @@ const impl = {
 
   async relances_config_get(ctx) {
     const [contacted, noshow, links] = await Promise.all([
-      sbSelect(`business_contacted_reminders?business_owner_id=eq.${ctx.owner}&select=days,is_active&order=days.asc`),
+      sbSelect(`business_contacted_reminders?business_owner_id=eq.${ctx.owner}&select=days,is_active,kind&order=days.asc`),
       sbSelect(`business_noshow_relances?business_owner_id=eq.${ctx.owner}&select=position,delay_days,subject,body,booking_link_id,is_active&order=position.asc`),
       sbSelect(`business_booking_links?business_owner_id=eq.${ctx.owner}&select=id,label,slug&order=created_at.desc`),
     ])
     return {
-      contacted_reminder_days: contacted.map((r) => r.days),
+      contacted_reminder_days: contacted.filter((r) => r.kind !== 'call').map((r) => r.days),
+      contacted_call_reminder_days: contacted.filter((r) => r.kind === 'call').map((r) => r.days),
       noshow_relances: noshow,
       booking_links_disponibles: links.map((l) => ({ id: l.id, label: l.label, url: `${ctx.base}/book/${l.slug}` })),
       regles: {
-        contacted: 'Digest quotidien envoyé AU CLOSER pour les prospects en "Contacté" depuis N jours.',
+        contacted: 'Digest quotidien envoyé au setter (sinon closer) pour les prospects en "Contacté" à relancer. Délais en intervalles : relance 1 N jours après le contact, suivantes N jours après la précédente. Les prospects contactés par appel (first_contact_channel = call) suivent contacted_call_reminder_days (relances d\'appel), les autres contacted_reminder_days.',
         noshow: 'Emails envoyés AU PROSPECT. Relance 1 : delay_days après le passage en No Show ; relances 2-7 : delay_days après la 1re relance.',
       },
     }
   },
 
   async contacted_reminders_set(ctx, a) {
+    const kind = a.kind === 'call' ? 'call' : 'message'
     const days = Array.from(new Set((a.days || []).map((d) => Math.floor(Number(d))).filter((d) => Number.isFinite(d) && d >= 1 && d <= 60))).sort((x, y) => x - y)
-    const existing = await sbSelect(`business_contacted_reminders?business_owner_id=eq.${ctx.owner}&select=id,days`)
+    const existing = await sbSelect(`business_contacted_reminders?business_owner_id=eq.${ctx.owner}&kind=eq.${kind}&select=id,days`)
     const keep = new Set(days)
     const have = new Set(existing.map((r) => r.days))
     for (const r of existing) if (!keep.has(r.days)) await sbDelete('business_contacted_reminders', `id=eq.${r.id}`)
-    const toInsert = days.filter((d) => !have.has(d)).map((d) => ({ business_owner_id: ctx.owner, days: d }))
+    const toInsert = days.filter((d) => !have.has(d)).map((d) => ({ business_owner_id: ctx.owner, days: d, kind }))
     if (toInsert.length) await sbInsert('business_contacted_reminders', toInsert)
-    return { contacted_reminder_days: days }
+    return kind === 'call' ? { contacted_call_reminder_days: days } : { contacted_reminder_days: days }
   },
 
   async noshow_relances_set(ctx, a) {
@@ -1974,8 +1976,8 @@ const TOOLS = [
   },
   {
     name: 'contacted_reminders_set',
-    description: "Remplace les délais de relance 'Contacté' (jours après l'entrée dans le stage, 1-60). Ex : [2,5,8].",
-    inputSchema: obj({ days: { type: 'array', items: { type: 'number' } } }, ['days']),
+    description: "Remplace les délais de relance 'Contacté' (intervalles en jours, 1-60). kind = message (défaut : relances par message) ou call (relances d'appel, pour les prospects contactés par appel). Ex : [1,3] = demain, puis 3 jours après.",
+    inputSchema: obj({ days: { type: 'array', items: { type: 'number' } }, kind: { type: 'string', enum: ['message', 'call'], description: "Séquence : message (défaut) ou call" } }, ['days']),
   },
   {
     name: 'noshow_relances_set',

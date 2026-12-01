@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { X, Bell, MessageCircle, Check, ChevronRight } from 'lucide-react'
-import { computeRelanceBadge, relanceLabel } from '../hooks/useContactedReminders'
+import { X, Bell, MessageCircle, Check, ChevronRight, PhoneCall } from 'lucide-react'
+import { prospectRelanceBadge, relanceLabel, type RelanceDelays, type RelanceBadge } from '../hooks/useContactedReminders'
+import { relanceKindOf, type RelanceKind } from '../lib/contactChannels'
 import type { BusinessProspect } from '../contexts/BusinessProspectsContext'
 
 interface WorklistMember { id: string; first_name?: string; last_name?: string }
@@ -9,7 +10,7 @@ interface Props {
   isOpen: boolean
   onClose: () => void
   prospects: BusinessProspect[]
-  delays: number[]
+  delays: RelanceDelays
   lang: string
   myId?: string | null            // id de l'utilisateur courant (membre.id ou owner user.id)
   ownerId?: string | null         // id de l'owner (repli d'assignation)
@@ -42,8 +43,11 @@ export function BusinessRelanceWorklistModal({ isOpen, onClose, prospects, delay
 
   const toRelance = visible
     .filter(p => p.stage === 'contacted' && !p.responded_at)
-    .map(p => ({ p, badge: computeRelanceBadge(p.contacted_at, p.last_relance_at, delays, p.relance_step, now) }))
+    .map(p => ({ p, badge: prospectRelanceBadge(p, delays, now) }))
     .filter(x => x.badge?.due)
+  // Deux listes distinctes : relances par message et relances d'appel (premier contact par appel).
+  const messageRelances = toRelance.filter(x => relanceKindOf(x.p) === 'message')
+  const callRelances = toRelance.filter(x => relanceKindOf(x.p) === 'call')
 
   // Les deux listes ne concernent que l'étape « Contacté » : dès qu'un lead en sort
   // (qualifié, non-qualifié, gagné, perdu, suivi, no-show, étape perso…), il n'a plus
@@ -90,37 +94,61 @@ export function BusinessRelanceWorklistModal({ isOpen, onClose, prospects, delay
         )}
 
         <div className="overflow-y-auto overscroll-contain p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5 space-y-5 sm:space-y-6">
-          {/* À relancer */}
-          <div>
-            <div className="flex items-center gap-2 mb-2.5">
-              <Bell className="h-4 w-4 text-sky-600 dark:text-sky-400" strokeWidth={1.5} />
-              <h4 className="text-xs font-extrabold uppercase tracking-widest text-stone-500 dark:text-neutral-400">{fr ? 'À relancer' : 'To follow up'}</h4>
-              <span className="text-[11px] font-bold text-stone-400">{toRelance.length}</span>
-            </div>
-            {toRelance.length === 0 ? (
-              <p className="text-sm text-stone-400 dark:text-neutral-500 px-1 py-2">{fr ? 'Rien à relancer pour le moment.' : 'Nothing to follow up right now.'}</p>
-            ) : (
-              <div className="space-y-2">
-                {toRelance.map(({ p, badge }) => (
-                  <div key={p.id} className="flex items-center gap-3 rounded-xl border border-stone-200 dark:border-neutral-700 bg-white dark:bg-neutral-800/40 p-3">
-                    <button onClick={() => openAndClose(p)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-bold text-stone-900 dark:text-white">{name(p)}</span>
-                        <span className="text-[11px] font-semibold text-sky-600 dark:text-sky-400">{relanceLabel(badge!.number, fr)} · {fr ? 'à relancer' : 'due'}</span>
-                      </span>
-                    </button>
-                    <button
-                      onClick={() => onRelanceDone(p)}
-                      className="shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#006c49] px-3 py-2 sm:py-1.5 text-xs font-bold text-white hover:bg-[#005a3d] transition-colors"
-                    >
-                      <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> {fr ? 'Relance faite' : 'Done'}
-                    </button>
-                    <button onClick={() => openAndClose(p)} className="shrink-0 text-stone-300 dark:text-neutral-600 hover:text-stone-500"><ChevronRight className="h-4 w-4" /></button>
+          {([
+            ['message', messageRelances],
+            ['call', callRelances],
+          ] as [RelanceKind, { p: BusinessProspect; badge: RelanceBadge | null }[]][]).map(([kind, list]) => {
+            // La section « appel » n'apparaît que si elle a du contenu ou si des relances d'appel sont configurées.
+            if (kind === 'call' && list.length === 0 && delays.call.length === 0) return null
+            const Icon = kind === 'call' ? PhoneCall : Bell
+            return (
+              <div key={kind}>
+                <div className="flex items-center gap-2 mb-2.5">
+                  <Icon className={`h-4 w-4 ${kind === 'call' ? 'text-violet-600 dark:text-violet-400' : 'text-sky-600 dark:text-sky-400'}`} strokeWidth={1.5} />
+                  <h4 className="text-xs font-extrabold uppercase tracking-widest text-stone-500 dark:text-neutral-400">
+                    {kind === 'call' ? (fr ? "Relances d'appel" : 'Follow-up calls') : (fr ? 'Relances message' : 'Message follow-ups')}
+                  </h4>
+                  <span className="text-[11px] font-bold text-stone-400">{list.length}</span>
+                </div>
+                {list.length === 0 ? (
+                  <p className="text-sm text-stone-400 dark:text-neutral-500 px-1 py-2">
+                    {kind === 'call' ? (fr ? 'Aucun appel de relance à faire.' : 'No follow-up call due.') : (fr ? 'Rien à relancer pour le moment.' : 'Nothing to follow up right now.')}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {list.map(({ p, badge }) => (
+                      <div key={p.id} className="flex items-center gap-3 rounded-xl border border-stone-200 dark:border-neutral-700 bg-white dark:bg-neutral-800/40 p-3">
+                        <button onClick={() => openAndClose(p)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-bold text-stone-900 dark:text-white">{name(p)}</span>
+                            <span className={`text-[11px] font-semibold ${kind === 'call' ? 'text-violet-600 dark:text-violet-400' : 'text-sky-600 dark:text-sky-400'}`}>
+                              {relanceLabel(badge!.number, fr, kind)} · {kind === 'call' ? (fr ? 'à appeler' : 'to call') : (fr ? 'à relancer' : 'due')}
+                            </span>
+                          </span>
+                        </button>
+                        {kind === 'call' ? (
+                          <button
+                            onClick={() => openAndClose(p)}
+                            className="shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-violet-600 px-3 py-2 sm:py-1.5 text-xs font-bold text-white hover:bg-violet-700 transition-colors"
+                          >
+                            <PhoneCall className="h-3.5 w-3.5" strokeWidth={2} /> {fr ? 'Appeler' : 'Call'}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => onRelanceDone(p)}
+                            className="shrink-0 inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-[#006c49] px-3 py-2 sm:py-1.5 text-xs font-bold text-white hover:bg-[#005a3d] transition-colors"
+                          >
+                            <Check className="h-3.5 w-3.5" strokeWidth={2.5} /> {fr ? 'Relance faite' : 'Done'}
+                          </button>
+                        )}
+                        <button onClick={() => openAndClose(p)} className="shrink-0 text-stone-300 dark:text-neutral-600 hover:text-stone-500"><ChevronRight className="h-4 w-4" /></button>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
-            )}
-          </div>
+            )
+          })}
 
           {/* Ont répondu — à suivre */}
           <div>

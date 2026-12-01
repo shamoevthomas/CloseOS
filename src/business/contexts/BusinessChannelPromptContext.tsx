@@ -8,7 +8,7 @@ import { useBusinessLang } from '../i18n/BusinessLangContext'
 import { CONTACT_CHANNELS, type ContactChannel } from '../lib/contactChannels'
 
 /**
- * Pop-up « Message envoyé à l'écrit, par vocal ou par mail ? »
+ * Pop-up « Écrit, vocal, mail ou appel ? »
  *
  * Posée à chaque prise de contact (passage en « Contacté ») et à chaque relance
  * marquée faite, depuis n'importe quelle surface (pipeline owner, pipeline closer,
@@ -40,7 +40,7 @@ interface ChannelPromptContextValue {
   /**
    * Demande le canal. Résout toujours (jamais de rejet) :
    * - question désactivée ou passée → null
-   * - canal choisi → 'written' | 'voice' | 'email'
+   * - canal choisi → 'written' | 'voice' | 'email' | 'call'
    */
   askChannel: (kind: ChannelPromptKind, opts?: AskOptions) => Promise<ContactChannel | null>
 }
@@ -148,7 +148,7 @@ export function BusinessChannelPromptProvider({ children }: { children: ReactNod
               <div className="sm:hidden absolute left-1/2 top-1.5 h-1 w-10 -translate-x-1/2 rounded-full bg-stone-300 dark:bg-neutral-700" />
               <div className="min-w-0">
                 <h3 className="font-business-display font-extrabold text-stone-900 dark:text-white leading-snug">
-                  {fr ? 'Message envoyé à l\'écrit, par vocal ou par mail ?' : 'Message sent in writing, by voice or by email?'}
+                  {fr ? 'Écrit, vocal, mail ou appel ?' : 'Written, voice, email or call?'}
                 </h3>
                 <p className="mt-1 text-xs text-stone-500 dark:text-neutral-400">{subtitle}</p>
               </div>

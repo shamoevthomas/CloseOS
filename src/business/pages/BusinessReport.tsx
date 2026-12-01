@@ -1876,7 +1876,7 @@ export function BusinessReport() {
               <p className="text-sm text-stone-400 dark:text-neutral-500 italic">{t.report_channel_empty}</p>
             ) : (
               <>
-                <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
                   {channelStats.rows.map(row => {
                     const meta = CONTACT_CHANNELS.find(c => c.key === row.key)!
                     return (

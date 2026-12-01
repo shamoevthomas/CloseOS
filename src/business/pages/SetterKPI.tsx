@@ -406,7 +406,7 @@ export function SetterKPI() {
     const relanceRate = relanced.length > 0 ? (relanceReplied.length / relanced.length) * 100 : 0
     // Détail par rang de relance : relancés n°N = ont reçu au moins N relances ;
     // réponses n°N = ont répondu juste après la relance N (donc relance_step === N).
-    const maxStep = contacted.reduce((m: number, p: any) => Math.max(m, stepOf(p)), relanceDelays.length)
+    const maxStep = contacted.reduce((m: number, p: any) => Math.max(m, stepOf(p)), Math.max(relanceDelays.message.length, relanceDelays.call.length))
     const relanceSteps = Array.from({ length: maxStep }, (_, i) => {
       const n = i + 1
       const reached = contacted.filter((p: any) => stepOf(p) >= n).length
@@ -841,7 +841,7 @@ export function SetterKPI() {
           ) : (
             <>
               {/* Téléphone : lignes à fleur de carte (pas de cartes dans la carte) */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-sm:gap-0 max-sm:divide-y max-sm:divide-stone-100 max-sm:dark:divide-white/5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 max-sm:gap-0 max-sm:divide-y max-sm:divide-stone-100 max-sm:dark:divide-white/5">
                 {setterDisplay.channelStats.map((c: any) => {
                   const meta = CONTACT_CHANNELS.find(x => x.key === c.key)!
                   return (

@@ -1,27 +1,55 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../../lib/supabase'
 import { useBusinessAuth } from '../contexts/BusinessAuthContext'
+import { relanceKindOf, type RelanceKind } from '../lib/contactChannels'
+
+// Délais (jours, en intervalles) des deux séquences de relance d'un owner.
+export interface RelanceDelays {
+  message: number[]   // relances par message (écrit, vocal, mail)
+  call: number[]      // relances d'appel (premier contact par appel)
+}
+
+export const EMPTY_RELANCE_DELAYS: RelanceDelays = { message: [], call: [] }
+
+// Séquence à appliquer à un prospect, selon le canal de son premier contact.
+export function delaysFor(sets: RelanceDelays, p: { first_contact_channel?: string | null }): number[] {
+  return sets[relanceKindOf(p)]
+}
 
 // Charge les délais de relance (jours) configurés pour l'owner effectif.
 // RLS : owner_all (owner) + team_read (membres) → lisible par tous les rôles du pipeline.
-export function useContactedReminders(): number[] {
+export function useContactedReminders(): RelanceDelays {
   const { user, ownerUserId } = useBusinessAuth()
   const effectiveOwnerId = ownerUserId || user?.id
-  const [delays, setDelays] = useState<number[]>([])
+  const [delays, setDelays] = useState<RelanceDelays>(EMPTY_RELANCE_DELAYS)
 
   useEffect(() => {
     if (!effectiveOwnerId) return
     supabase
       .from('business_contacted_reminders')
-      .select('days')
+      .select('days, kind')
       .eq('business_owner_id', effectiveOwnerId)
       .eq('is_active', true)
       .then(({ data }) => {
-        setDelays((data || []).map((r: any) => Number(r.days)).sort((a, b) => a - b))
+        const rows = (data || []) as { days: number; kind?: string | null }[]
+        const pick = (k: RelanceKind) => rows
+          .filter(r => (r.kind === 'call' ? 'call' : 'message') === k)
+          .map(r => Number(r.days))
+          .sort((a, b) => a - b)
+        setDelays({ message: pick('message'), call: pick('call') })
       })
   }, [effectiveOwnerId])
 
   return delays
+}
+
+// Badge de relance d'un prospect, avec la bonne séquence (message ou appel).
+export function prospectRelanceBadge(
+  p: { contacted_at?: string | null; last_relance_at?: string | null; relance_step?: number | null; first_contact_channel?: string | null },
+  sets: RelanceDelays,
+  nowMs: number = Date.now(),
+): RelanceBadge | null {
+  return computeRelanceBadge(p.contacted_at, p.last_relance_at, delaysFor(sets, p), Number(p.relance_step) || 0, nowMs)
 }
 
 export interface RelanceBadge {
@@ -57,10 +85,10 @@ export function computeRelanceBadge(
   return { number: done + 1, due, dueAt }
 }
 
-// Libellé ordinal FR/EN : "1ère relance", "2ème relance", ...
-export function relanceLabel(n: number, fr: boolean): string {
-  if (!fr) return `Follow-up #${n}`
-  return `${n}${n === 1 ? 'ère' : 'ème'} relance`
+// Libellé ordinal FR/EN : "1ère relance", "2ème relance d'appel", ...
+export function relanceLabel(n: number, fr: boolean, kind: RelanceKind = 'message'): string {
+  if (!fr) return kind === 'call' ? `Follow-up call #${n}` : `Follow-up #${n}`
+  return `${n}${n === 1 ? 'ère' : 'ème'} relance${kind === 'call' ? " d'appel" : ''}`
 }
 
 // Date courte « 11 sept. » / « Sep 11 » pour les libellés de relance.
@@ -80,15 +108,16 @@ export function relanceHeadline(
   delaysCount: number,
   lastRelanceAt: string | null | undefined,
   fr: boolean,
+  kind: RelanceKind = 'message',
 ): string {
   if (badge) {
     const d = shortDate(badge.dueAt, fr)
-    return relanceLabel(badge.number, fr) + (badge.due ? (fr ? ' · à faire' : ' · due') : (fr ? ` · le ${d}` : ` · ${d}`))
+    return relanceLabel(badge.number, fr, kind) + (badge.due ? (fr ? ' · à faire' : ' · due') : (fr ? ` · le ${d}` : ` · ${d}`))
   }
   const step = Math.max(0, Number(relanceStep) || 0)
-  if (step === 0) return fr ? 'Premier contact' : 'First contact'
+  if (step === 0) return kind === 'call' ? (fr ? 'Premier appel' : 'First call') : (fr ? 'Premier contact' : 'First contact')
   const when = shortDate(lastRelanceAt, fr)
-  const done = relanceLabel(step, fr) + (fr ? ' faite' : ' done') + (when ? (fr ? ` le ${when}` : ` on ${when}`) : '')
+  const done = relanceLabel(step, fr, kind) + (fr ? ' faite' : ' done') + (when ? (fr ? ` le ${when}` : ` on ${when}`) : '')
   const over = delaysCount > 0 && step >= delaysCount
   return over ? done + (fr ? ' · séquence terminée' : ' · sequence complete') : done
 }
@@ -99,8 +128,10 @@ export function relanceCardLabel(
   badge: RelanceBadge | null,
   relanceStep: number | null | undefined,
   fr: boolean,
+  kind: RelanceKind = 'message',
 ): string | null {
-  if (badge) return relanceLabel(badge.number, fr)
+  const prefix = kind === 'call' ? '📞 ' : ''
+  if (badge) return prefix + relanceLabel(badge.number, fr)
   const step = Math.max(0, Number(relanceStep) || 0)
-  return step > 0 ? relanceLabel(step, fr) + (fr ? ' faite' : ' done') : null
+  return step > 0 ? prefix + relanceLabel(step, fr) + (fr ? ' faite' : ' done') : null
 }

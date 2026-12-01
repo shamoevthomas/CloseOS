@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X, ChevronLeft, ChevronRight, MessageCircle, Check, Clock, Bell, PartyPopper, Phone, ArrowLeft, Reply, Layers, AlarmClock, AlarmClockPlus, ExternalLink } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, MessageCircle, Check, Clock, Bell, PartyPopper, Phone, PhoneCall, ArrowLeft, Reply, Layers, AlarmClock, AlarmClockPlus, ExternalLink } from 'lucide-react'
 import { supabase } from '../../lib/supabase'
 import toast from 'react-hot-toast'
 import { cn } from '../../lib/utils'
@@ -8,8 +8,9 @@ import { useBusinessAuth } from '../contexts/BusinessAuthContext'
 import { useBusinessProspects, type BusinessProspect } from '../contexts/BusinessProspectsContext'
 import { useBusinessLang } from '../i18n/BusinessLangContext'
 import { useChannelPrompt } from '../contexts/BusinessChannelPromptContext'
-import { useContactedReminders, computeRelanceBadge, relanceLabel } from '../hooks/useContactedReminders'
-import { markRelanceDone, markFirstContact, appendRelanceChannel } from '../lib/contactChannels'
+import { useContactedReminders, prospectRelanceBadge, relanceLabel } from '../hooks/useContactedReminders'
+import { markRelanceDone, markFirstContact, appendRelanceChannel, relanceKindOf, settingCallUpdate, type SettingCallResult } from '../lib/contactChannels'
+import { SettingCallFlow } from './SettingCallFlow'
 import { useCustomStages } from '../hooks/useCustomStages'
 import { BusinessProspectView } from './BusinessProspectView'
 import { useWhatsAppTemplates, fillWhatsAppMessage, whatsAppLink } from '../lib/whatsappTemplates'
@@ -82,7 +83,7 @@ export function useFocusCards() {
       if ((p.assigned_setter || p.assigned_to || ownerId) !== myId) continue
       if (snoozed[`p-${p.id}`] === today || snoozed[p.id] === today) continue
       if (!p.responded_at) {
-        const badge = computeRelanceBadge(p.contacted_at, p.last_relance_at, delays, p.relance_step, now)
+        const badge = prospectRelanceBadge(p, delays, now)
         if (badge?.due) cards.push({ key: `p-${p.id}`, id: p.id, kind: 'relance', dueAt: badge.dueAt })
       } else if (p.discussion_next_at && now >= new Date(p.discussion_next_at).getTime()) {
         cards.push({ key: `p-${p.id}`, id: p.id, kind: 'statut', dueAt: new Date(p.discussion_next_at).getTime() })
@@ -130,6 +131,8 @@ export function BusinessFocusCards() {
   const [waPanel, setWaPanel] = useState(false)
   const [statutStep, setStatutStep] = useState<'ask' | 'oui'>('ask')
   const [unqualify, setUnqualify] = useState<BusinessProspect | null>(null)
+  // Champs à fusionner avec la non-qualification (relance d'appel décrochée → non qualifié)
+  const [unqualifyExtra, setUnqualifyExtra] = useState<Record<string, unknown>>({})
   const [busy, setBusy] = useState(false)
   const [dx, setDx] = useState(0)
   const touchStart = useRef<number | null>(null)
@@ -226,6 +229,19 @@ export function BusinessFocusCards() {
       last_relance_at: new Date().toISOString(),
       relance_channels: appendRelanceChannel(p.relance_channels, step, 'written'),
     }), fr ? `${relanceLabel(step + 1, true)} faite sur WhatsApp` : `Follow-up #${step + 1} sent on WhatsApp`)
+  }
+  // Relance d'appel (prospect suivi en relances d'appel) : déroulé appel → a-t-il répondu ?
+  const callRelanceResult = (result: SettingCallResult) => {
+    if (!p) return
+    const updates = settingCallUpdate(p, 'relance', result)
+    if (result === 'unqualified') { setUnqualifyExtra(updates); setUnqualify(p); return }
+    const labels: Record<SettingCallResult, string> = {
+      no_answer: fr ? `${relanceLabel(relanceNumber, true, 'call')} faite · pas de réponse` : `Follow-up call #${relanceNumber} done · no answer`,
+      followup: fr ? 'A répondu · en discussion, point demain' : 'Answered · in discussion, check-in tomorrow',
+      qualified: fr ? 'Passé en Qualifié' : 'Moved to Qualified',
+      unqualified: '',
+    }
+    run(() => updateProspect(p.id, updates as any), labels[result])
   }
   const relanceAlreadyDone = () => p && run(() => markRelanceDone(p, askChannel, updateProspect), fr ? 'Relance marquée comme faite' : 'Follow-up marked done')
   const replied = () => p && run(() => updateProspect(p.id, {
@@ -462,8 +478,8 @@ export function BusinessFocusCards() {
               <div className="flex items-center justify-between gap-3">
                 <span className={cn('inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold',
                   card.kind === 'relance' ? 'bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300' : 'bg-violet-50 text-violet-700 dark:bg-violet-500/10 dark:text-violet-300')}>
-                  {card.kind === 'relance' ? <Bell className="h-3.5 w-3.5" /> : <MessageCircle className="h-3.5 w-3.5" />}
-                  {card.kind === 'relance' ? relanceLabel(relanceNumber, fr) + (fr ? ' à faire' : ' due') : (fr ? 'Point de statut' : 'Status check')}
+                  {card.kind === 'relance' ? (relanceKindOf(p) === 'call' ? <PhoneCall className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />) : <MessageCircle className="h-3.5 w-3.5" />}
+                  {card.kind === 'relance' ? relanceLabel(relanceNumber, fr, relanceKindOf(p)) + (fr ? ' à faire' : ' due') : (fr ? 'Point de statut' : 'Status check')}
                 </span>
                 <span className="text-xs font-semibold text-stone-400">{index + 1} / {total}</span>
               </div>
@@ -481,6 +497,20 @@ export function BusinessFocusCards() {
               {outcomes[card.key] ? (
                 <div className="mt-7 flex items-center gap-2 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 px-4 py-4 text-sm font-bold text-emerald-800 dark:text-emerald-200">
                   <Check className="h-5 w-5 shrink-0" /> {outcomes[card.key]}
+                </div>
+              ) : card.kind === 'relance' && relanceKindOf(p) === 'call' ? (
+                <div className="mt-7 space-y-3">
+                  <SettingCallFlow
+                    key={card.key}
+                    fr={fr}
+                    mode="relance"
+                    relanceNumber={relanceNumber}
+                    phone={p.phone}
+                    busy={busy}
+                    onNoAnswer={() => callRelanceResult('no_answer')}
+                    onAnswered={(o) => callRelanceResult(o)}
+                  />
+                  <button onClick={later} disabled={busy} className="w-full text-center text-xs font-semibold text-stone-500 hover:underline">{fr ? 'Plus tard' : 'Later'}</button>
                 </div>
               ) : card.kind === 'relance' ? (
                 <div className="mt-7 space-y-2.5">
@@ -579,15 +609,17 @@ export function BusinessFocusCards() {
       {unqualify && (
         <UnqualifiedReasonModal
           prospect={{ id: unqualify.id, contact: unqualify.contact, email: unqualify.email }}
-          onClose={() => setUnqualify(null)}
+          onClose={() => { setUnqualify(null); setUnqualifyExtra({}) }}
           onConfirm={async (payload) => {
             const target = unqualify
+            const extra = unqualifyExtra
             setUnqualify(null)
+            setUnqualifyExtra({})
             await run(() => applyUnqualification(
               target.id,
               isTeamMember ? ownerUserId : user?.id,
               payload,
-              (_id, updates) => updateProspect(target.id, { ...updates, ...clearResponse } as any),
+              (_id, updates) => updateProspect(target.id, { ...updates, ...clearResponse, ...extra } as any),
             ), fr ? 'Passé en Non-Qualifié' : 'Moved to Unqualified')
           }}
         />

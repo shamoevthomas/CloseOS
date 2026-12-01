@@ -19,14 +19,15 @@ import { DMRBadge } from './DMRBadge'
 import { useBusinessAuth } from '../contexts/BusinessAuthContext'
 import { createPortal } from 'react-dom'
 import { useBusinessLang } from '../i18n/BusinessLangContext'
-import { useContactedReminders, computeRelanceBadge, relanceHeadline } from '../hooks/useContactedReminders'
+import { useContactedReminders, prospectRelanceBadge, relanceHeadline, delaysFor } from '../hooks/useContactedReminders'
+import { SettingCallFlow, type SettingCallOutcome } from './SettingCallFlow'
 import { BookingAgendaPanel } from './BookingAgendaPanel'
 import { ReassignAppointmentButton } from './ReassignAppointmentButton'
 import { useCustomStages } from '../hooks/useCustomStages'
 import { UnqualifiedReasonModal } from './UnqualifiedReasonModal'
 import { applyUnqualification, unqualifiedReasonLabel } from '../lib/unqualifiedReasons'
 import { useChannelPrompt } from '../contexts/BusinessChannelPromptContext'
-import { appendRelanceChannel } from '../lib/contactChannels'
+import { appendRelanceChannel, relanceKindOf, settingCallUpdate, type SettingCallResult } from '../lib/contactChannels'
 import { supabase } from '../../lib/supabase'
 import { useWhatsAppTemplates, fillWhatsAppMessage, stepLabel, whatsAppLink } from '../lib/whatsappTemplates'
 import toast from 'react-hot-toast'
@@ -165,6 +166,8 @@ export function BusinessProspectView({
   const isSetter = isTeamMember && (teamMember?.role === 'Setter' || teamMember?.role === 'Setter-Closer')
   const isSetterCloserSelf = isTeamMember && teamMember?.role === 'Setter-Closer' && teamMember?.setter_scope === 'self'
   const isHosOrAdmin = isTeamMember && (teamMember?.role === 'Head of Sales' || teamMember?.role === 'Admin')
+  // « Faire mon appel de setting » : tout le monde sauf un closer pur (le setting n'est pas son rôle).
+  const canSettingCall = !isTeamMember || teamMember?.role !== 'Closer'
   const isAssignedSetterOnProspect = isSetter && teamMember?.id === (prospect as any).assigned_setter
   const canAssign = !isTeamMember || isHosOrAdmin || (isAssignedSetterOnProspect && !isSetterCloserSelf)
 
@@ -965,6 +968,26 @@ export function BusinessProspectView({
   // Motif de disqualification : null = fermé, objet = ouvert avec des updates à fusionner
   // (ex. remise à zéro de la discussion quand on disqualifie depuis la carte « en discussion »).
   const [unqualifyPending, setUnqualifyPending] = useState<Partial<BusinessProspect> | null>(null)
+  // Appel de setting en cours : 'first' = premier appel, 'relance' = relance d'appel.
+  const [settingCall, setSettingCall] = useState<'first' | 'relance' | null>(null)
+  const finishSettingCall = (result: SettingCallResult) => {
+    const mode = settingCall
+    if (!mode) return
+    const updates = settingCallUpdate(local, mode, result) as Partial<BusinessProspect>
+    setSettingCall(null)
+    if (result === 'unqualified') { setUnqualifyPending(updates); return }
+    handleUpdate(updates)
+    const fr = lang !== 'en'
+    const msg: Record<SettingCallResult, string> = {
+      no_answer: mode === 'first'
+        ? (fr ? "Pas de réponse · passé en Contacté, ajouté aux relances d'appel" : 'No answer · moved to Contacted, added to call follow-ups')
+        : (fr ? "Relance d'appel comptée · pas de réponse" : 'Follow-up call counted · no answer'),
+      followup: fr ? 'A répondu · en discussion, point demain' : 'Answered · in discussion, check-in tomorrow',
+      qualified: fr ? 'Passé en Qualifié' : 'Moved to Qualified',
+      unqualified: '',
+    }
+    toast.success(msg[result])
+  }
 
   // Pop-up « à l'écrit / vocal / mail » sur le premier contact et sur chaque relance.
   const { askChannel } = useChannelPrompt()
@@ -1238,6 +1261,13 @@ export function BusinessProspectView({
   // Colonne de pilotage a droite : uniquement en pop-up large. Sinon -> onglet « Fiche ».
   const showSidePanel = !inline && isWideScreen
 
+  // Bouton « Faire mon appel de setting » (avant le premier contact) ou « Faire ma relance
+  // d'appel » (prospect en Contacté suivi en relances d'appel, sans réponse).
+  const settingCallMode: 'first' | 'relance' | null = !canSettingCall ? null
+    : ['partial', 'prospect', 'noanswer'].includes(local.stage) ? 'first'
+    : (local.stage === 'contacted' && !local.responded_at && relanceKindOf(local) === 'call') ? 'relance'
+    : null
+
   // Libellé + sélecteur d'étape. Rendus en tête de la colonne de pilotage sur grand
   // écran, sinon sous les tags du bandeau. Une seule définition pour les deux cas.
   const stageLabel = (
@@ -1280,8 +1310,10 @@ export function BusinessProspectView({
           const responded = !!local.responded_at
           const nextTs = local.discussion_next_at ? new Date(local.discussion_next_at).getTime() : 0
           const promptReady = responded && Date.now() >= nextTs
-          const badge = responded ? null : computeRelanceBadge(local.contacted_at, local.last_relance_at, relanceDelays, local.relance_step)
-          const headline = relanceHeadline(badge, local.relance_step, relanceDelays.length, local.last_relance_at, fr)
+          const kind = relanceKindOf(local)
+          const kindDelays = delaysFor(relanceDelays, local)
+          const badge = responded ? null : prospectRelanceBadge(local, relanceDelays)
+          const headline = relanceHeadline(badge, local.relance_step, kindDelays.length, local.last_relance_at, fr, kind)
           const plusOneDay = () => new Date(Date.now() + 86400000).toISOString()
           const clearResponse = { responded_at: null, discussion_next_at: null, discussion_email_sent: false }
           const hoursLeft = Math.max(0, Math.ceil((nextTs - Date.now()) / 3600000))
@@ -1317,7 +1349,15 @@ export function BusinessProspectView({
                           <ArrowLeft className="h-4 w-4" strokeWidth={2} /> {fr ? 'Retour' : 'Back'}
                         </button>
                       )}
-                      {relanceDelays.length > 0 && (
+                      {kind === 'call' && canSettingCall && (
+                        <button
+                          onClick={() => { setResponseUndo(null); setSettingCall('relance') }}
+                          className={`${btnBase} bg-violet-600 text-white hover:bg-violet-700`}
+                        >
+                          <PhoneCall className="h-4 w-4" strokeWidth={2} /> {fr ? "Faire ma relance d'appel" : 'Make my follow-up call'}
+                        </button>
+                      )}
+                      {kind === 'message' && kindDelays.length > 0 && (
                         <button
                           onClick={() => {
                             setResponseUndo(null)
@@ -1858,6 +1898,16 @@ export function BusinessProspectView({
                     <p className="text-stone-500 dark:text-neutral-400 font-medium truncate">{local.company}</p>
                   )}
                 </div>
+                {settingCallMode && (
+                  <button
+                    onClick={() => setSettingCall(settingCallMode)}
+                    className="ml-auto shrink-0 inline-flex items-center gap-2 rounded-full bg-violet-600 px-4 py-2.5 sm:px-5 sm:py-3 font-business-display text-sm sm:text-[15px] font-extrabold text-white shadow-lg shadow-violet-600/25 transition-all hover:bg-violet-700 active:scale-95"
+                  >
+                    <PhoneCall className="h-4 w-4 sm:h-5 sm:w-5" strokeWidth={2} />
+                    <span className="sm:hidden">{settingCallMode === 'first' ? (lang === 'en' ? 'Setting call' : 'Appel de setting') : (lang === 'en' ? 'Follow-up call' : "Relance d'appel")}</span>
+                    <span className="hidden sm:inline">{settingCallMode === 'first' ? (lang === 'en' ? 'Make my setting call' : 'Faire mon appel de setting') : (lang === 'en' ? 'Make my follow-up call' : "Faire ma relance d'appel")}</span>
+                  </button>
+                )}
               </div>
             {/* Tags - below name */}
             <div className="mt-2 ml-[58px] md:ml-[60px] relative">
@@ -3601,6 +3651,34 @@ export function BusinessProspectView({
             {t.prospect_footer_save}
           </button>
         </footer>
+
+        {settingCall && createPortal(
+          <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-stone-900/50 dark:bg-black/70 backdrop-blur-md p-0 sm:p-4">
+            <div className="w-full max-w-md rounded-t-3xl sm:rounded-[28px] bg-white dark:bg-neutral-900 shadow-2xl p-5 sm:p-7 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+              <div className="mb-4 flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[11px] font-black uppercase tracking-[0.15em] text-violet-600 dark:text-violet-400">
+                    {settingCall === 'first' ? (lang === 'en' ? 'Setting call' : 'Appel de setting') : (lang === 'en' ? 'Follow-up call' : "Relance d'appel")}
+                  </p>
+                  <h3 className="mt-1 truncate text-2xl font-business-display font-extrabold tracking-tight text-stone-900 dark:text-white">{local.contact || t.prospect_no_name}</h3>
+                </div>
+                <button onClick={() => setSettingCall(null)} aria-label={lang === 'en' ? 'Close' : 'Fermer'} className="shrink-0 rounded-full p-2 bg-[#f5f3f2] dark:bg-neutral-800 text-stone-500 hover:text-stone-900 dark:hover:text-white">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <SettingCallFlow
+                fr={lang !== 'en'}
+                mode={settingCall}
+                relanceNumber={(Number(local.relance_step) || 0) + 1}
+                phone={local.phone}
+                onNoAnswer={() => finishSettingCall('no_answer')}
+                onAnswered={(o: SettingCallOutcome) => finishSettingCall(o)}
+                onCancel={() => setSettingCall(null)}
+              />
+            </div>
+          </div>,
+          document.body,
+        )}
 
         {unqualifyPending && (
           <UnqualifiedReasonModal

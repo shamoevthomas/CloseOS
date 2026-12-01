@@ -13,6 +13,7 @@ const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
 interface DigestItem {
   prospect_name: string;
   relance_number: number;
+  is_call: boolean;
   days_in_contacted: number;
   phone: string;
   email: string;
@@ -59,7 +60,7 @@ function buildDigestEmail(repFirstName: string, items: DigestItem[]): string {
           ${contactLine ? `<p style="font-family:'Inter',Helvetica,sans-serif;margin:4px 0 0;font-size:13px;color:#6b7280;">${contactLine}</p>` : ''}
         </td>
         <td align="right" style="white-space:nowrap;">
-          <span style="display:inline-block;font-family:'Inter',Helvetica,sans-serif;font-weight:600;font-size:11px;color:#a03cf8;background-color:#f3e8ff;border-radius:9999px;padding:4px 10px;">Relance n°${it.relance_number}</span>
+          <span style="display:inline-block;font-family:'Inter',Helvetica,sans-serif;font-weight:600;font-size:11px;color:#a03cf8;background-color:#f3e8ff;border-radius:9999px;padding:4px 10px;">${it.is_call ? 'Appel' : 'Relance'} n°${it.relance_number}</span>
           <p style="font-family:'Inter',Helvetica,sans-serif;margin:6px 0 0;font-size:11px;color:#9ca3af;">${it.days_in_contacted} j en Contacté</p>
         </td>
       </tr></table>
@@ -76,7 +77,7 @@ function buildDigestEmail(repFirstName: string, items: DigestItem[]): string {
       ${count} relance${count > 1 ? 's' : ''} à faire
     </h1>
     <p style="font-family:'Inter',Helvetica,sans-serif;margin:0 0 32px;font-size:16px;color:#1b1c1b;line-height:1.6;">
-      Bonjour <strong style="color:#111111;">${repFirstName}</strong>, voici les prospects en « Contacté » à relancer aujourd'hui.
+      Bonjour <strong style="color:#111111;">${repFirstName}</strong>, voici les prospects en « Contacté » à relancer aujourd'hui${items.some(i => i.is_call) ? ' (les lignes « Appel » sont des relances d\'appel : à rappeler par téléphone)' : ''}.
     </p>
     <table width="100%" cellpadding="0" cellspacing="0">${rows}</table>
     <div style="margin-top:24px;">
@@ -99,16 +100,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // 1. Délais actifs, groupés par owner
     const { data: reminders, error: remError } = await supabaseAdmin
       .from('business_contacted_reminders')
-      .select('business_owner_id, days')
+      .select('business_owner_id, days, kind')
       .eq('is_active', true);
 
     if (remError || !reminders?.length) {
       return res.status(200).json({ message: 'No active reminders', sentCount: 0 });
     }
 
-    const ownerDelays: Record<string, number[]> = {};
+    // Deux séquences par owner : relances par message et relances d'appel.
+    const ownerDelays: Record<string, { message: number[]; call: number[] }> = {};
     for (const r of reminders) {
-      (ownerDelays[r.business_owner_id] ||= []).push(Number(r.days));
+      const sets = (ownerDelays[r.business_owner_id] ||= { message: [], call: [] });
+      sets[(r as any).kind === 'call' ? 'call' : 'message'].push(Number(r.days));
     }
 
     // Cache email/prénom des destinataires (membres + owner)
@@ -138,14 +141,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return result;
     };
 
-    for (const [ownerId, delaysRaw] of Object.entries(ownerDelays)) {
-      const delays = [...new Set(delaysRaw)].sort((a, b) => a - b);
-      if (!delays.length) continue;
+    for (const [ownerId, sets] of Object.entries(ownerDelays)) {
+      const norm = (list: number[]) => [...new Set(list)].sort((a, b) => a - b);
+      const delaySets = { message: norm(sets.message), call: norm(sets.call) };
+      if (!delaySets.message.length && !delaySets.call.length) continue;
 
       // 2. Prospects actuellement en "Contacté"
       const { data: prospects } = await supabaseAdmin
         .from('business_prospects')
-        .select('id, contact, firstName, lastName, email, phone, assigned_setter, assigned_to, contacted_at, relance_step, last_relance_at')
+        .select('id, contact, firstName, lastName, email, phone, assigned_setter, assigned_to, contacted_at, relance_step, last_relance_at, first_contact_channel')
         .eq('user_id', ownerId)
         .eq('stage', 'contacted')
         .not('contacted_at', 'is', null)
@@ -161,6 +165,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const daysElapsed = Math.floor((now.getTime() - t.getTime()) / 86400000);
         if (daysElapsed < 0) continue;
 
+        // Premier contact par appel → séquence de relances d'appel, sinon relances par message.
+        const isCall = (p as any).first_contact_channel === 'call';
+        const delays = isCall ? delaySets.call : delaySets.message;
+        if (!delays.length) continue;
         const done = Math.max(0, Math.min(Number((p as any).relance_step) || 0, delays.length));
         if (done >= delays.length) continue;
         // Délais = intervalles : relance n°1 depuis contacted_at ; suivantes depuis la dernière relance.
@@ -185,6 +193,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         d.items.push({
           prospect_name: prospectName,
           relance_number: done + 1,
+          is_call: isCall,
           days_in_contacted: daysElapsed,
           phone: p.phone || '',
           email: p.email || '',
