@@ -92,6 +92,9 @@ async function executeJoin(supabase: any, token: string, user_id: string) {
     .update({
       business_member_id: memberId,
       business_owner_id: invitation.inviter_id,
+      // Parcours « rejoindre une organisation depuis Sales » : le compte garde son espace Sales
+      // (le trigger de création d'équipier vient de le marquer Business-only par défaut).
+      sales_access: true,
     })
     .eq('id', user_id)
 

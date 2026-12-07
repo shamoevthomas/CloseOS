@@ -9,7 +9,7 @@ import { loginTranslations } from '../i18n/translations';
 
 export default function Login() {
   const navigate = useNavigate();
-  const { login, user, loading: authLoading, isBusinessUser, profile, profileReady } = useAuth();
+  const { login, user, loading: authLoading, isBusinessOnly, profileReady } = useAuth();
   const { lang } = useLanguage();
   const t = loginTranslations[lang];
   const [email, setEmail] = useState('');
@@ -23,14 +23,14 @@ export default function Login() {
   useEffect(() => {
     if (!authLoading && user && profileReady) {
       // Business-only users (no Sales profile) → error
-      if (isBusinessUser && !profile) {
+      if (isBusinessOnly) {
         supabase.auth.signOut();
         setError(t.error_business);
       } else {
         navigate('/dashboard', { replace: true });
       }
     }
-  }, [user, authLoading, isBusinessUser, profile, profileReady, navigate]);
+  }, [user, authLoading, isBusinessOnly, profileReady, navigate]);
 
   // Forgot Password State
   const [isResetModalOpen, setIsResetModalOpen] = useState(false);

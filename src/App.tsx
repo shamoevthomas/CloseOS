@@ -247,7 +247,7 @@ function FacturesRouter() {
 
 // Page d'accueil intelligente (ouvre le dernier outil utilisé) : landing immédiate si non connecté, loading si session détectée
 function SmartHome() {
-  const { user, loading, isBusinessUser, profile, profileReady } = useAuth()
+  const { user, loading, isBusinessUser, hasSalesAccess, profile, profileReady } = useAuth()
   const navigate = useNavigate()
   const [product, setProduct] = useState<'sales' | 'business' | 'choice' | 'loading'>('loading')
 
@@ -287,7 +287,7 @@ function SmartHome() {
       return
     }
     if (last === 'sales') {
-      if (user && profile) { navigate('/dashboard', { replace: true }); return }
+      if (user && hasSalesAccess) { navigate('/dashboard', { replace: true }); return }
       if (user && isBusinessUser) { navigate('/business/dashboard', { replace: true }); return }
       setProduct('sales')
       return
@@ -310,7 +310,7 @@ function SmartHome() {
 
     // 6. No preference → show choice
     setProduct('choice')
-  }, [navigate, loading, user, isBusinessUser, profileReady, profile])
+  }, [navigate, loading, user, isBusinessUser, hasSalesAccess, profileReady, profile])
 
   // Sans « dernier outil » connu : comportement historique (Business → Business, sinon Sales)
   const lastKnown = getLastProduct()
@@ -367,7 +367,7 @@ function SmartHome() {
 
 // Composant de protection des routes
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { user, loading, isBusinessUser, profile, profileReady } = useAuth()
+  const { user, loading, isBusinessOnly, profileReady } = useAuth()
 
   if (loading || !profileReady) return <LoadingScreen />
 
@@ -375,9 +375,9 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
     return <Navigate to="/" replace />
   }
 
-  // Block Business-only users from accessing Sales (allow dual-access users who also have a Sales profile)
-  if (isBusinessUser && !profile) {
-    return <Navigate to="/business/login" replace />
+  // Compte Business sans espace Sales : jamais dans Sales, on le renvoie dans son espace Business.
+  if (isBusinessOnly) {
+    return <Navigate to="/business/dashboard" replace />
   }
 
   return <>{children}</>
@@ -409,7 +409,7 @@ function OnboardingWrapper({ onComplete }: { onComplete?: () => void }) {
 }
 
 function AuthenticatedApp() {
-  const { user, loading, isBusinessUser, profile, updateProfile } = useAuth()
+  const { user, loading, isBusinessOnly, profile, updateProfile } = useAuth()
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [settingsInitialTab, setSettingsInitialTab] = useState<'profile' | 'security' | 'organization'>('profile')
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
@@ -735,7 +735,7 @@ function AuthenticatedApp() {
       </Routes>
       </Suspense>
 
-      {user && (!isBusinessUser || profile) && !location.pathname.startsWith('/business') && !location.pathname.startsWith('/sign') && !location.pathname.startsWith('/capture') && !location.pathname.startsWith('/c/') && !location.pathname.startsWith('/book') && (
+      {user && !isBusinessOnly && !location.pathname.startsWith('/business') && !location.pathname.startsWith('/sign') && !location.pathname.startsWith('/capture') && !location.pathname.startsWith('/c/') && !location.pathname.startsWith('/book') && (
         <>
           <TrialExpiredModal />
           <OnboardingWrapper onComplete={() => {

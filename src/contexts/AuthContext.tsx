@@ -33,6 +33,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       : null;
   const isInTrial = trialEnd ? new Date() < trialEnd && !hasSubscription : false;
 
+  // Accès Sales : une ligne `profiles` existe pour TOUS les comptes (trigger handle_new_user),
+  // y compris Business. Le vrai signal est profiles.sales_access (false = compte Business
+  // sans espace Sales, posé en base à la création du compte Business).
+  const hasSalesAccess = !!profile && profile.sales_access !== false;
+  const isBusinessOnly = isBusinessUser && !hasSalesAccess;
+
   const fetchProfile = useCallback(async (userId: string) => {
     try {
       // Check if user is a Business user (owner or team member)
@@ -72,8 +78,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setProfile(profileData);
       }
 
-      // Only set localStorage to business if user is Business-only (no Sales profile)
-      if (isBusiness && !data) {
+      // Only set localStorage to business if user is Business-only (no Sales access)
+      if (isBusiness && (!profileData || profileData.sales_access === false)) {
         localStorage.setItem('closeos_product', 'business');
       }
 
@@ -293,6 +299,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       subscriptionStatus,
       loading,
       isBusinessUser,
+      hasSalesAccess,
+      isBusinessOnly,
       profileReady,
       role,
       isCloserRole,

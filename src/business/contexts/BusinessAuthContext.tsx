@@ -61,7 +61,7 @@ export function BusinessAuthProvider({ children }: { children: React.ReactNode }
       // pour ne PAS conclure à tort "pas de compte" → écran onboarding / déconnexion.
       const [profileRes, salesRes] = await Promise.all([
         retryOnAbort(() => supabase.from('business_users').select('*').eq('id', userId).maybeSingle()),
-        retryOnAbort(() => supabase.from('profiles').select('id, business_owner_id').eq('id', userId).maybeSingle()),
+        retryOnAbort(() => supabase.from('profiles').select('id, business_owner_id, sales_access').eq('id', userId).maybeSingle()),
       ]);
 
       // Fetch team member scoped to active org (supports multi-org)
@@ -127,7 +127,8 @@ export function BusinessAuthProvider({ children }: { children: React.ReactNode }
         // linked via business_owner_id (see api/organization.ts executeJoin). Use that
         // linkage as the real "has Sales account" signal so the "Personnel" button
         // (which navigates to Sales) is hidden for Business-only team members.
-        setHasSalesAccount(!!salesRes.data?.business_owner_id);
+        // sales_access = false : compte Business sans espace Sales (jamais de bouton « Personnel »).
+        setHasSalesAccount(!!salesRes.data?.business_owner_id && salesRes.data?.sales_access !== false);
         applyUserData(version, {
           teamMember: teamRes.data,
           isTeamMember: true,
