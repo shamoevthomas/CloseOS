@@ -37,7 +37,7 @@ import { useProspects, type Prospect } from '../contexts/ProspectsContext'
 import { useOffers } from '../contexts/OffersContext'
 import { useCustomStages } from '../hooks/useCustomStages'
 import { useTags } from '../hooks/useTags'
-import { useContactedReminders, computeRelanceBadge, relanceCardLabel } from '../hooks/useContactedReminders'
+import { useContactedReminders, prospectRelanceBadge, relanceCardLabel, relanceKindOf } from '../hooks/useContactedReminders'
 import { RelanceWorklistModal } from '../components/RelanceWorklistModal'
 import { FocusCardsButton } from '../components/FocusCards'
 import { ContactedRemindersModal } from '../components/ContactedRemindersModal'
@@ -93,11 +93,11 @@ export function Pipeline() {
     tags, prospectTags, createTag, updateTag, deleteTag,
     addTagToProspect, removeTagFromProspect, getProspectTagObjects, getTagProspectCount,
   } = useTags()
-  const { delays: relanceDelays } = useContactedReminders()
+  const { sets: relanceDelays } = useContactedReminders()
   const [showWorklist, setShowWorklist] = useState(false)
   const worklistCount = useMemo(() => {
     const now = Date.now()
-    const rel = pipelineDealsFromContext.filter((p: Prospect) => p.stage === 'contacted' && !p.responded_at && computeRelanceBadge(p.contacted_at, p.last_relance_at, relanceDelays, p.relance_step, now)?.due).length
+    const rel = pipelineDealsFromContext.filter((p: Prospect) => p.stage === 'contacted' && !p.responded_at && prospectRelanceBadge(p, relanceDelays, now)?.due).length
     const fol = pipelineDealsFromContext.filter((p: Prospect) => !!p.responded_at).length
     return rel + fol
   }, [pipelineDealsFromContext, relanceDelays])
@@ -907,10 +907,10 @@ export function Pipeline() {
                                             {/* Relance (Contacté) */}
                                             {stage.id === 'contacted' && (() => {
                                               const responded = !!(deal as any).responded_at
-                                              const rb = responded ? null : computeRelanceBadge(deal.contacted_at, (deal as any).last_relance_at, relanceDelays, deal.relance_step)
+                                              const rb = responded ? null : prospectRelanceBadge(deal as any, relanceDelays)
                                               const badge = rb && (rb.due || (deal.relance_step || 0) > 0) ? rb : null
                                               // Séquence terminée : plus d'échéance à calculer, mais on garde le compteur de relances faites.
-                                              const label = responded ? null : relanceCardLabel(badge, deal.relance_step, lang !== 'en')
+                                              const label = responded ? null : relanceCardLabel(badge, deal.relance_step, lang !== 'en', relanceKindOf(deal as any))
                                               if (!label) return null
                                               return (
                                                 <div className="mt-2.5 flex flex-wrap items-center gap-1">

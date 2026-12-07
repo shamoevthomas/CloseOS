@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { createPortal } from 'react-dom'
+import { SettingCallFlow } from '../business/components/SettingCallFlow'
 import { useNavigate } from 'react-router-dom'
 import { useLanguage } from '../contexts/LanguageContext'
-import { useContactedReminders, computeRelanceBadge, relanceHeadline } from '../hooks/useContactedReminders'
+import { useContactedReminders, prospectRelanceBadge, relanceHeadline, relanceKindOf, salesSettingCallUpdate, type SettingCallResult } from '../hooks/useContactedReminders'
 import {
   X,
   Phone,
@@ -110,8 +112,10 @@ export function ProspectView({
 }: ProspectViewProps) {
   const navigate = useNavigate()
   const { lang } = useLanguage()
-  const { delays: relanceDelays } = useContactedReminders()
+  const { sets: relanceSets } = useContactedReminders()
   const [discussionOui, setDiscussionOui] = useState(false)
+  // Appel de setting en cours : 'first' = premier appel, 'relance' = relance d'appel.
+  const [settingCall, setSettingCall] = useState<'first' | 'relance' | null>(null)
   const { offers } = useOffers()
   const { allStages, getStageInfo } = useCustomStages()
   const LOSS_REASONS = lang === 'fr' ? LOSS_REASONS_FR : LOSS_REASONS_EN
@@ -530,6 +534,30 @@ export function ProspectView({
   const showError = (message: string) => {
     setErrorMessage(message)
     setTimeout(() => setErrorMessage(null), 3000)
+  }
+
+  // Bouton « Faire mon appel de setting » (prospect pas encore contacté) ou « Faire ma relance
+  // d'appel » (prospect en Contacté suivi en relances d'appel, sans réponse).
+  const settingCallMode: 'first' | 'relance' | null =
+    ['prospect', 'noanswer'].includes(localProspect.stage) ? 'first'
+    : (localProspect.stage === 'contacted' && !(localProspect as any).responded_at && relanceKindOf(localProspect as any) === 'call') ? 'relance'
+    : null
+  const finishSettingCall = (result: SettingCallResult) => {
+    const mode = settingCall
+    if (!mode) return
+    setSettingCall(null)
+    setDiscussionOui(false)
+    handleOptimisticUpdate(salesSettingCallUpdate(localProspect, mode, result) as any)
+    const fr = lang === 'fr'
+    const msg: Record<SettingCallResult, string> = {
+      no_answer: mode === 'first'
+        ? (fr ? "Pas de réponse · passé en Contacté, ajouté aux relances d'appel" : 'No answer · moved to Contacted, added to call follow-ups')
+        : (fr ? "Relance d'appel comptée · pas de réponse" : 'Follow-up call counted · no answer'),
+      followup: fr ? 'A répondu · en discussion, point demain' : 'Answered · in discussion, check-in tomorrow',
+      qualified: fr ? 'Passé en Qualifié' : 'Moved to Qualified',
+      unqualified: fr ? 'Passé en Non-Qualifié' : 'Moved to Unqualified',
+    }
+    toast.success(msg[result])
   }
 
   const handleOptimisticUpdate = (updates: Partial<ExtendedProspect>) => {
@@ -962,6 +990,19 @@ export function ProspectView({
                 </button>
               </div>
 
+              {/* Appel de setting (avant le premier contact) ou relance d'appel */}
+              {settingCallMode && (
+                <button
+                  onClick={() => setSettingCall(settingCallMode)}
+                  className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-3 text-[15px] font-extrabold text-white shadow-lg shadow-violet-600/25 transition-all hover:bg-violet-700 active:scale-[0.98]"
+                >
+                  <PhoneCall className="h-5 w-5" />
+                  {settingCallMode === 'first'
+                    ? (lang === 'fr' ? 'Faire mon appel de setting' : 'Make my setting call')
+                    : (lang === 'fr' ? "Faire ma relance d'appel" : 'Make my follow-up call')}
+                </button>
+              )}
+
               {/* Tags */}
               <div className="relative flex flex-wrap items-center gap-1.5 mb-3">
                 {getProspectTagObjects(localProspect.id).map(tag => (
@@ -1106,8 +1147,10 @@ export function ProspectView({
                 const responded = !!lp.responded_at
                 const nextTs = lp.discussion_next_at ? new Date(lp.discussion_next_at).getTime() : 0
                 const promptReady = responded && Date.now() >= nextTs
-                const badge = responded ? null : computeRelanceBadge(localProspect.contacted_at, lp.last_relance_at, relanceDelays, localProspect.relance_step)
-                const headline = relanceHeadline(badge, localProspect.relance_step, relanceDelays.length, lp.last_relance_at, fr)
+                const kind = relanceKindOf(lp)
+                const relanceDelays = relanceSets[kind]
+                const badge = responded ? null : prospectRelanceBadge(lp, relanceSets)
+                const headline = relanceHeadline(badge, localProspect.relance_step, relanceDelays.length, lp.last_relance_at, fr, kind)
                 const plusOneDay = () => new Date(Date.now() + 86400000).toISOString()
                 const clearResponse = { responded_at: null, discussion_next_at: null, discussion_email_sent: false } as any
                 const hoursLeft = Math.max(0, Math.ceil((nextTs - Date.now()) / 3600000))
@@ -1124,7 +1167,12 @@ export function ProspectView({
                           </span>
                         </div>
                         <div className="flex flex-wrap gap-2">
-                          {relanceDelays.length > 0 && (
+                          {kind === 'call' && (
+                            <button onClick={() => setSettingCall('relance')} className={`${btnBase} bg-violet-600 text-white hover:bg-violet-700`}>
+                              <PhoneCall className="h-4 w-4" /> {fr ? "Faire ma relance d'appel" : 'Make my follow-up call'}
+                            </button>
+                          )}
+                          {kind === 'message' && relanceDelays.length > 0 && (
                             <button onClick={() => upd({ relance_step: (localProspect.relance_step || 0) + 1, last_relance_at: new Date().toISOString() })} className={`${btnBase} bg-orange-500 text-white hover:bg-orange-600`}>
                               <Check className="h-4 w-4" strokeWidth={2.5} /> {fr ? 'Relance faite' : 'Follow-up done'}
                             </button>
@@ -2464,6 +2512,34 @@ export function ProspectView({
             </button>
           </div>
         </div>
+      )}
+
+      {settingCall && createPortal(
+        <div className="fixed inset-0 z-[10000] flex items-end sm:items-center justify-center bg-slate-900/50 dark:bg-black/70 backdrop-blur-md p-0 sm:p-4">
+          <div className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-white dark:bg-neutral-900 shadow-2xl p-5 sm:p-7">
+            <div className="mb-4 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[11px] font-black uppercase tracking-[0.15em] text-violet-600 dark:text-violet-400">
+                  {settingCall === 'first' ? (lang === 'fr' ? 'Appel de setting' : 'Setting call') : (lang === 'fr' ? "Relance d'appel" : 'Follow-up call')}
+                </p>
+                <h3 className="mt-1 truncate text-2xl font-extrabold tracking-tight text-slate-900 dark:text-white">{localProspect.contact}</h3>
+              </div>
+              <button onClick={() => setSettingCall(null)} aria-label={lang === 'fr' ? 'Fermer' : 'Close'} className="shrink-0 rounded-full p-2 bg-slate-100 dark:bg-white/10 text-slate-500 hover:text-slate-900 dark:hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <SettingCallFlow
+              fr={lang === 'fr'}
+              mode={settingCall}
+              relanceNumber={(Number(localProspect.relance_step) || 0) + 1}
+              phone={localProspect.phone}
+              onNoAnswer={() => finishSettingCall('no_answer')}
+              onAnswered={(o) => finishSettingCall(o)}
+              onCancel={() => setSettingCall(null)}
+            />
+          </div>
+        </div>,
+        document.body,
       )}
 
       <CreateEventModal

@@ -29,6 +29,7 @@ export interface Prospect {
   relance_step?: number
   last_relance_at?: string | null
   responded_at?: string | null
+  first_contact_channel?: 'written' | 'voice' | 'email' | 'call' | null
   discussion_next_at?: string | null
   discussion_email_sent?: boolean
   notes?: string

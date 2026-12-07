@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { X, ChevronLeft, ChevronRight, MessageCircle, Check, Clock, Bell, PartyPopper, Phone, ArrowLeft, Reply, Layers, AlarmClock, AlarmClockPlus, ExternalLink } from 'lucide-react'
+import { X, ChevronLeft, ChevronRight, MessageCircle, Check, Clock, Bell, PartyPopper, Phone, PhoneCall, ArrowLeft, Reply, Layers, AlarmClock, AlarmClockPlus, ExternalLink } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import toast from 'react-hot-toast'
 import { cn } from '../lib/utils'
 import { useAuth } from '../contexts/AuthContext'
 import { useProspects, type Prospect } from '../contexts/ProspectsContext'
 import { useLanguage } from '../contexts/LanguageContext'
-import { useContactedReminders, computeRelanceBadge, relanceLabel } from '../hooks/useContactedReminders'
+import { useContactedReminders, prospectRelanceBadge, relanceLabel, relanceKindOf, salesSettingCallUpdate, type SettingCallResult } from '../hooks/useContactedReminders'
+import { SettingCallFlow } from '../business/components/SettingCallFlow'
 import { useSalesWhatsAppTemplates } from '../lib/salesWhatsappTemplates'
 import { fillWhatsAppMessage, whatsAppLink, splitProspectName } from '../lib/whatsappMessage'
 import { useCustomStages } from '../hooks/useCustomStages'
@@ -51,7 +52,7 @@ export function FocusCards() {
   const [newRem, setNewRem] = useState<{ title: string; when: string } | null>(null)
   const { lang } = useLanguage()
   const fr = lang !== 'en'
-  const { delays, loading: delaysLoading } = useContactedReminders()
+  const { sets: delays, loading: delaysLoading } = useContactedReminders()
   const { templates } = useSalesWhatsAppTemplates()
 
   const [open, setOpen] = useState(false)
@@ -75,7 +76,7 @@ export function FocusCards() {
     for (const p of prospects) {
       if (p.stage !== 'contacted' || snoozed[`p-${p.id}`] === today) continue
       if (!p.responded_at) {
-        const badge = computeRelanceBadge(p.contacted_at, p.last_relance_at, delays, p.relance_step, now)
+        const badge = prospectRelanceBadge(p, delays, now)
         if (badge?.due) list.push({ key: `p-${p.id}`, id: p.id, kind: 'relance', dueAt: badge.dueAt })
       } else if (p.discussion_next_at && now >= new Date(p.discussion_next_at).getTime()) {
         list.push({ key: `p-${p.id}`, id: p.id, kind: 'statut', dueAt: new Date(p.discussion_next_at).getTime() })
@@ -178,6 +179,17 @@ export function FocusCards() {
     if (!p?.phone) return
     window.open(whatsAppLink(p.phone, withMessage ? waText : undefined), '_blank')
     run(markRelance, fr ? `${relanceLabel(relanceNumber, true)} faite sur WhatsApp` : `Follow-up #${relanceNumber} sent on WhatsApp`)
+  }
+  // Relance d'appel : déroulé appel → a-t-il répondu ? (deux essais, puis issue)
+  const callRelanceResult = (result: SettingCallResult) => {
+    if (!p) return
+    const labels: Record<SettingCallResult, string> = {
+      no_answer: fr ? `${relanceLabel(relanceNumber, true, 'call')} faite · pas de réponse` : `Follow-up call #${relanceNumber} done · no answer`,
+      followup: fr ? 'A répondu · en discussion, point demain' : 'Answered · in discussion, check-in tomorrow',
+      qualified: fr ? 'Passé en Qualifié' : 'Moved to Qualified',
+      unqualified: fr ? 'Passé en Non-Qualifié' : 'Moved to Unqualified',
+    }
+    run(() => updateProspect(p.id, salesSettingCallUpdate(p, 'relance', result) as any), labels[result])
   }
   const relanceAlreadyDone = () => run(markRelance, fr ? 'Relance marquée comme faite' : 'Follow-up marked done')
   const replied = () => p && run(() => updateProspect(p.id, {
@@ -399,8 +411,8 @@ export function FocusCards() {
               <div className="flex items-center justify-between gap-3">
                 <span className={cn('inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold',
                   card.kind === 'relance' ? 'bg-orange-50 text-orange-700 dark:bg-orange-500/10 dark:text-orange-300' : 'bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300')}>
-                  {card.kind === 'relance' ? <Bell className="h-3.5 w-3.5" /> : <MessageCircle className="h-3.5 w-3.5" />}
-                  {card.kind === 'relance' ? relanceLabel(relanceNumber, fr) + (fr ? ' à faire' : ' due') : (fr ? 'Point de statut' : 'Status check')}
+                  {card.kind === 'relance' ? (relanceKindOf(p) === 'call' ? <PhoneCall className="h-3.5 w-3.5" /> : <Bell className="h-3.5 w-3.5" />) : <MessageCircle className="h-3.5 w-3.5" />}
+                  {card.kind === 'relance' ? relanceLabel(relanceNumber, fr, relanceKindOf(p)) + (fr ? ' à faire' : ' due') : (fr ? 'Point de statut' : 'Status check')}
                 </span>
                 <span className="text-xs font-semibold text-slate-400">{index + 1} / {total}</span>
               </div>
@@ -418,6 +430,20 @@ export function FocusCards() {
               {outcomes[card.key] ? (
                 <div className="mt-7 flex items-center gap-2 rounded-2xl bg-sky-50 dark:bg-sky-900/30 px-4 py-4 text-sm font-bold text-sky-800 dark:text-sky-200">
                   <Check className="h-5 w-5 shrink-0" /> {outcomes[card.key]}
+                </div>
+              ) : card.kind === 'relance' && relanceKindOf(p) === 'call' ? (
+                <div className="mt-7 space-y-3">
+                  <SettingCallFlow
+                    key={card.key}
+                    fr={fr}
+                    mode="relance"
+                    relanceNumber={relanceNumber}
+                    phone={p.phone}
+                    busy={busy}
+                    onNoAnswer={() => callRelanceResult('no_answer')}
+                    onAnswered={(o) => callRelanceResult(o)}
+                  />
+                  <button onClick={later} disabled={busy} className="w-full text-center text-xs font-semibold text-slate-500 hover:underline">{fr ? 'Plus tard' : 'Later'}</button>
                 </div>
               ) : card.kind === 'relance' ? (
                 <div className="mt-7 space-y-2.5">

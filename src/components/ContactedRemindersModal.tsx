@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { X, Plus, Trash2, Loader2, Save, Bell, MessageCircle } from 'lucide-react'
+import { X, Plus, Trash2, Loader2, Save, Bell, MessageCircle, PhoneCall } from 'lucide-react'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useAuth } from '../contexts/AuthContext'
 import { useContactedReminders } from '../hooks/useContactedReminders'
@@ -12,15 +12,19 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
   const { lang } = useLanguage()
   const fr = lang !== 'en'
   const { user } = useAuth()
-  const { delays, loading, saveDelays } = useContactedReminders()
-  const [days, setDays] = useState<number[]>([])
+  const { delays, callDelays, loading, saveDelays } = useContactedReminders()
+  // Deux séquences : relances par message et relances d'appel (premier contact par appel).
+  const [messageDays, setMessageDays] = useState<number[]>([])
+  const [callDays, setCallDays] = useState<number[]>([])
   const [saving, setSaving] = useState(false)
-  // Deuxième page : messages WhatsApp pré-remplis par relance
-  const [tab, setTab] = useState<'delays' | 'whatsapp'>('delays')
+  // Pages : délais des relances message, délais des relances d'appel, messages WhatsApp
+  const [tab, setTab] = useState<'delays' | 'calls' | 'whatsapp'>('delays')
+  const days = tab === 'calls' ? callDays : messageDays
+  const setDays = tab === 'calls' ? setCallDays : setMessageDays
   const [templates, setTemplates] = useState<WhatsAppTemplates>({})
   const [templatesError, setTemplatesError] = useState(false)
 
-  useEffect(() => { if (isOpen) setDays(delays) }, [isOpen, delays])
+  useEffect(() => { if (isOpen) { setMessageDays(delays); setCallDays(callDelays) } }, [isOpen, delays, callDelays])
   useEffect(() => {
     if (!isOpen || !user?.id) return
     setTab('delays')
@@ -30,7 +34,8 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
   if (!isOpen) return null
 
   const sorted = [...days].sort((a, b) => a - b)
-  const stepCount = Math.max(sorted.length, ...Object.keys(templates).map(Number), 1)
+  const sortedMessage = [...messageDays].sort((a, b) => a - b)
+  const stepCount = Math.max(sortedMessage.length, ...Object.keys(templates).map(Number), 1)
   const steps = Array.from({ length: stepCount + 1 }, (_, i) => i)
 
   const addRow = () => setDays(prev => [...prev, Math.min((prev.length ? Math.max(...prev) : 0) + 1, 60)])
@@ -45,7 +50,9 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
         await saveSalesWhatsAppTemplates(user.id, templates)
         toast.success(fr ? 'Messages WhatsApp enregistrés' : 'WhatsApp messages saved')
       } else {
-        await saveDelays(days)
+        // Les deux séquences sont enregistrées ensemble (rien de perdu si les deux onglets ont changé).
+        await saveDelays(messageDays, 'message')
+        await saveDelays(callDays, 'call')
         toast.success(fr ? 'Relances enregistrées' : 'Reminders saved')
       }
       onClose()
@@ -67,9 +74,11 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
             <div>
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">{fr ? 'Relances — Contacté' : 'Reminders — Contacted'}</h2>
               <p className="text-xs text-slate-500 dark:text-neutral-400">
-                {tab === 'delays'
-                  ? (fr ? 'Rappel automatique après X jours en « Contacté »' : 'Automatic reminder after X days in "Contacted"')
-                  : (fr ? 'Messages pré-remplis du bouton WhatsApp' : 'Pre-filled messages for the WhatsApp button')}
+                {tab === 'whatsapp'
+                  ? (fr ? 'Messages pré-remplis du bouton WhatsApp' : 'Pre-filled messages for the WhatsApp button')
+                  : tab === 'calls'
+                    ? (fr ? 'Quand rappeler un prospect contacté par appel' : 'When to call back a prospect first reached by phone')
+                    : (fr ? 'Rappel automatique après X jours en « Contacté »' : 'Automatic reminder after X days in "Contacted"')}
               </p>
             </div>
           </div>
@@ -78,7 +87,7 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
 
         {/* Pages du pop-up */}
         <div className="flex gap-1 px-6 pt-4">
-          {([['delays', fr ? 'Délais de relance' : 'Follow-up delays', Bell], ['whatsapp', fr ? 'Messages WhatsApp' : 'WhatsApp messages', MessageCircle]] as const).map(([id, label, Icon]) => (
+          {([['delays', fr ? 'Relances message' : 'Message follow-ups', Bell], ['calls', fr ? "Relances d'appel" : 'Follow-up calls', PhoneCall], ['whatsapp', fr ? 'Messages WhatsApp' : 'WhatsApp messages', MessageCircle]] as const).map(([id, label, Icon]) => (
             <button
               key={id}
               onClick={() => setTab(id)}
@@ -112,7 +121,7 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
                 <div className="flex items-center justify-between">
                   <label className="text-xs font-bold text-slate-500 dark:text-neutral-400">
                     {stepLabel(step, fr)}
-                    {step > 0 && sorted[step - 1] != null && <span className="ml-1 font-normal opacity-70">· {fr ? `${sorted[step - 1]} j après` : `${sorted[step - 1]} d after`}</span>}
+                    {step > 0 && sortedMessage[step - 1] != null && <span className="ml-1 font-normal opacity-70">· {fr ? `${sortedMessage[step - 1]} j après` : `${sortedMessage[step - 1]} d after`}</span>}
                   </label>
                   {templates[step] && (
                     <button onClick={() => setTemplates((t) => ({ ...t, [step]: '' }))} className="text-[11px] font-semibold text-slate-400 hover:text-red-500">{fr ? 'Effacer' : 'Clear'}</button>
@@ -137,7 +146,11 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
         ) : (
           <div className="p-6 space-y-4 max-h-[55vh] overflow-y-auto">
             <p className="text-sm text-slate-600 dark:text-neutral-300 leading-relaxed">
-              {fr
+              {tab === 'calls'
+                ? (fr
+                  ? "Quand tu contactes un prospect par appel (bouton « Faire mon appel de setting » sur sa fiche) et qu'il ne décroche pas, il suit ces relances d'appel au lieu des relances message. La 1ère tombe X jours après l'appel ; chaque suivante, X jours après la précédente. Exemple : 1 jour (demain), puis 3 jours."
+                  : 'When you first reach a prospect by phone ("Make my setting call" on their record) and they do not answer, they follow these follow-up calls instead of message follow-ups. The 1st is due X days after the call; each next one, X days after the previous. Example: 1 day (tomorrow), then 3 days.')
+                : fr
                 ? "Configurez les relances qui apparaissent sur la carte du prospect. La 1ère X jours après l'entrée en « Contacté » ; chaque suivante, X jours après la relance précédente (max 60 jours par intervalle)."
                 : 'Set the follow-ups that appear on the prospect card. The 1st X days after entering "Contacted"; each next one, X days after the previous follow-up (max 60 days per interval).'}
             </p>
@@ -147,12 +160,12 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
             ) : (
               <div className="space-y-2.5">
                 {days.length === 0 && (
-                  <p className="text-xs text-slate-400 dark:text-neutral-500 italic py-2">{fr ? 'Aucune relance configurée.' : 'No reminder configured.'}</p>
+                  <p className="text-xs text-slate-400 dark:text-neutral-500 italic py-2">{tab === 'calls' ? (fr ? "Aucune relance d'appel configurée." : 'No follow-up call configured.') : (fr ? 'Aucune relance configurée.' : 'No reminder configured.')}</p>
                 )}
                 {days.map((d, idx) => (
                   <div key={idx} className="flex items-center gap-3">
                     <span className="text-xs font-bold text-slate-400 dark:text-neutral-500 w-24 shrink-0">
-                      {fr ? `Relance n°${sorted.indexOf(d) + 1}` : `Reminder #${sorted.indexOf(d) + 1}`}
+                      {tab === 'calls' ? (fr ? `Appel n°${sorted.indexOf(d) + 1}` : `Call #${sorted.indexOf(d) + 1}`) : (fr ? `Relance n°${sorted.indexOf(d) + 1}` : `Reminder #${sorted.indexOf(d) + 1}`)}
                     </span>
                     <div className="flex items-center gap-2 flex-1">
                       <span className="text-sm text-slate-500 dark:text-neutral-400">{fr ? 'au bout de' : 'after'}</span>
@@ -167,7 +180,7 @@ export function ContactedRemindersModal({ isOpen, onClose }: { isOpen: boolean; 
                   </div>
                 ))}
                 <button onClick={addRow} className="flex items-center gap-1.5 mt-2 px-3 py-2 rounded-lg bg-slate-100 dark:bg-white/10 border border-slate-200 dark:border-white/10 text-xs font-bold text-slate-700 dark:text-neutral-300 hover:bg-slate-200 transition-colors">
-                  <Plus className="w-3.5 h-3.5" /> {fr ? 'Ajouter une relance' : 'Add a reminder'}
+                  <Plus className="w-3.5 h-3.5" /> {tab === 'calls' ? (fr ? "Ajouter une relance d'appel" : 'Add a follow-up call') : (fr ? 'Ajouter une relance' : 'Add a reminder')}
                 </button>
               </div>
             )}

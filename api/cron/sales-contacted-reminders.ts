@@ -13,6 +13,7 @@ const supabaseAdmin = createClient(supabaseUrl, supabaseServiceKey, {
 interface DigestItem {
   prospect_name: string;
   relance_number: number;
+  is_call: boolean;
   days_in_contacted: number;
   phone: string;
   email: string;
@@ -59,7 +60,7 @@ function buildDigestEmail(repFirstName: string, items: DigestItem[]): string {
           ${contactLine ? `<p style="font-family:'Inter',Helvetica,sans-serif;margin:4px 0 0;font-size:13px;color:#64748b;">${contactLine}</p>` : ''}
         </td>
         <td align="right" style="white-space:nowrap;">
-          <span style="display:inline-block;font-family:'Inter',Helvetica,sans-serif;font-weight:600;font-size:11px;color:#0284c7;background-color:#e0f2fe;border-radius:9999px;padding:4px 10px;">Relance n°${it.relance_number}</span>
+          <span style="display:inline-block;font-family:'Inter',Helvetica,sans-serif;font-weight:600;font-size:11px;color:#0284c7;background-color:#e0f2fe;border-radius:9999px;padding:4px 10px;">${it.is_call ? 'Appel' : 'Relance'} n°${it.relance_number}</span>
           <p style="font-family:'Inter',Helvetica,sans-serif;margin:6px 0 0;font-size:11px;color:#94a3b8;">${it.days_in_contacted} j en Contacté</p>
         </td>
       </tr></table>
@@ -99,26 +100,29 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // 1. Délais de relance actifs, groupés par utilisateur Sales
     const { data: reminders, error: remError } = await supabaseAdmin
       .from('contacted_reminders')
-      .select('user_id, days')
+      .select('user_id, days, kind')
       .eq('is_active', true);
 
     if (remError || !reminders?.length) {
       return res.status(200).json({ message: 'No active reminders', sentCount: 0 });
     }
 
-    const userDelays: Record<string, number[]> = {};
+    // Deux séquences par utilisateur : relances par message et relances d'appel.
+    const userDelays: Record<string, { message: number[]; call: number[] }> = {};
     for (const r of reminders) {
-      (userDelays[r.user_id] ||= []).push(Number(r.days));
+      const sets = (userDelays[r.user_id] ||= { message: [], call: [] });
+      sets[(r as any).kind === 'call' ? 'call' : 'message'].push(Number(r.days));
     }
 
-    for (const [userId, delaysRaw] of Object.entries(userDelays)) {
-      const delays = [...new Set(delaysRaw)].sort((a, b) => a - b);
-      if (!delays.length) continue;
+    for (const [userId, sets] of Object.entries(userDelays)) {
+      const norm = (list: number[]) => [...new Set(list)].sort((a, b) => a - b);
+      const delaySets = { message: norm(sets.message), call: norm(sets.call) };
+      if (!delaySets.message.length && !delaySets.call.length) continue;
 
       // 2. Prospects actuellement en "Contacté"
       const { data: prospects } = await supabaseAdmin
         .from('prospects')
-        .select('id, contact, firstName, lastName, email, phone, contacted_at, relance_step, last_relance_at')
+        .select('id, contact, firstName, lastName, email, phone, contacted_at, relance_step, last_relance_at, first_contact_channel')
         .eq('user_id', userId)
         .eq('stage', 'contacted')
         .not('contacted_at', 'is', null)
@@ -134,6 +138,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         const daysElapsed = Math.floor((now.getTime() - t.getTime()) / 86400000);
         if (daysElapsed < 0) continue;
 
+        // Premier contact par appel → séquence de relances d'appel, sinon relances par message.
+        const isCall = (p as any).first_contact_channel === 'call';
+        const delays = isCall ? delaySets.call : delaySets.message;
+        if (!delays.length) continue;
         const done = Math.max(0, Math.min(Number((p as any).relance_step) || 0, delays.length));
         if (done >= delays.length) continue; // toutes les relances déjà faites
         // Délais = intervalles : relance n°1 depuis contacted_at ; suivantes depuis la dernière relance.
@@ -151,6 +159,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         items.push({
           prospect_name: prospectName,
           relance_number: done + 1,
+          is_call: isCall,
           days_in_contacted: daysElapsed,
           phone: p.phone || '',
           email: p.email || '',
