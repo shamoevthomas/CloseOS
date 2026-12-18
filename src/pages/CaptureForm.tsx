@@ -175,7 +175,8 @@ export function CaptureForm() {
 
   const [firstName, setFirstName] = useState('')
   const [lastName, setLastName] = useState('')
-  const [email, setEmail] = useState('')
+  // E-mail pré-rempli par le lien (?email=…), ex. depuis une page qui l'a déjà demandé.
+  const [email, setEmail] = useState(() => { const e = (searchParams.get('email') || '').trim(); return isValidEmail(e) ? e : '' })
   const [phone, setPhone] = useState('')
   const [countryCode, setCountryCode] = useState('+33')
   const [showCountryPicker, setShowCountryPicker] = useState(false)
