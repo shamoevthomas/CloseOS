@@ -185,6 +185,9 @@ export function BusinessOnboardingModal() {
 
   // Don't show if already onboarded, no user, or still loading
   if (!user || hasOnboarded || authLoading || autoOnboarding) return null;
+  // Profil pas (encore) chargé (requête ratée, réseau) : ni équipier ni propriétaire connu.
+  // Sans ce garde-fou, un équipier voyait le formulaire « Votre profil » des propriétaires.
+  if (!(isTeamMember && teamMember) && !businessProfile) return null;
 
   // ─── Team Member Profile Onboarding ───
   if (isTeamMember && teamMember) {

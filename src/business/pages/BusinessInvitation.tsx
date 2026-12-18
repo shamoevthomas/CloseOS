@@ -254,12 +254,13 @@ export function BusinessInvitation() {
     let cancelled = false;
 
     // Method 1: auth state listener
+    // Hors du rappel (setTimeout) : attendre des requêtes Supabase dedans bloque le verrou d'auth.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        if (cancelled || oauthAcceptedRef.current) return;
-        if (session?.user && invitationRef.current) {
-          await tryAcceptOAuth(session.user);
-        }
+      (event, session) => {
+        setTimeout(() => {
+          if (cancelled || oauthAcceptedRef.current) return;
+          if (session?.user && invitationRef.current) void tryAcceptOAuth(session.user);
+        }, 0);
       }
     );
 

@@ -22,10 +22,11 @@ export default function Login() {
   // Si déjà connecté, rediriger vers le dashboard
   useEffect(() => {
     if (!authLoading && user && profileReady) {
-      // Business-only users (no Sales profile) → error
+      // Compte Business sans espace Sales : on l'envoie directement dans son espace Business.
+      // (Avant : déconnexion + message d'erreur. La session étant partagée entre onglets, ça
+      // déconnectait aussi son onglet Business en plein chargement.)
       if (isBusinessOnly) {
-        supabase.auth.signOut();
-        setError(t.error_business);
+        navigate('/business/dashboard', { replace: true });
       } else {
         navigate('/dashboard', { replace: true });
       }

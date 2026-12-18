@@ -209,7 +209,7 @@ export function BusinessCRM() {
     // Fetch tags
     supabase.from('business_tags').select('*').eq('owner_id', effectiveUserId)
       .then(async ({ data: tagsData }) => {
-        if (tagsData && tagsData.length === 0) {
+        if (tagsData && tagsData.length === 0 && !isTeamMember) {
           // Seed default tags
           const { data: seeded } = await supabase.from('business_tags')
             .insert(DEFAULT_TAGS.map(t => ({ owner_id: effectiveUserId, name: t.name, color: t.color })))

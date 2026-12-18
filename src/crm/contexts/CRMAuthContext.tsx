@@ -145,8 +145,11 @@ export function CRMAuthProvider({ children }: { children: React.ReactNode }) {
       if (isMountedRef.current) setLoading(false);
     }, 5000);
 
+    // Travail hors du rappel (voir BusinessAuthContext) : sinon le verrou d'auth de supabase-js bloque les requêtes.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+      (event, session) => { setTimeout(() => { void onAuthChange(event, session) }, 0) }
+    );
+    async function onAuthChange(event: string, session: any) {
         if (!isMountedRef.current) return;
         if (!initialSessionHandled) return;
 
@@ -162,8 +165,7 @@ export function CRMAuthProvider({ children }: { children: React.ReactNode }) {
         } else {
           clearUserData();
         }
-      }
-    );
+    }
 
     supabase.auth.getSession().then(async ({ data: { session } }) => {
       if (!isMountedRef.current) return;

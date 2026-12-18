@@ -228,8 +228,16 @@ export function BusinessAuthProvider({ children }: { children: React.ReactNode }
       if (isMountedRef.current) setLoading(false);
     }, 5000);
 
+    // IMPORTANT : supabase-js attend la fin de ce rappel avant de rendre son verrou d'auth.
+    // Faire des requêtes Supabase (initUser, getSession) en l'attendant DANS le rappel bloque
+    // toutes les requêtes suivantes : après une connexion, plus rien ne partait vers la base,
+    // le profil restait vide et l'écran d'onboarding « propriétaire » s'affichait à tort
+    // (équipiers compris), avec des erreurs de chargement partout. On sort donc du rappel
+    // tout de suite et on fait le travail juste après (setTimeout 0), comme le recommande Supabase.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
+      (event, session) => { setTimeout(() => { void onAuthChange(event, session) }, 0) }
+    );
+    async function onAuthChange(event: string, session: any) {
         if (!isMountedRef.current) return;
 
         // Skip INITIAL_SESSION — let getSession handle first load to avoid double-call
@@ -262,8 +270,7 @@ export function BusinessAuthProvider({ children }: { children: React.ReactNode }
           manualLogoutRef.current = false;
           clearUserData();
         }
-      }
-    );
+    }
 
     // Primary init: getSession
     supabase.auth.getSession().then(async ({ data: { session } }) => {
