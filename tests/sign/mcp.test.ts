@@ -156,7 +156,7 @@ describe('api/mcp.js — débloquer / nouveau lien', () => {
     await handler(fakeReq({ query: { key: KEY }, body: { jsonrpc: '2.0', id: 1, method: 'tools/list' } }), res);
     const names = res.body.result.tools.map((t: any) => t.name);
     expect(names).toEqual(expect.arrayContaining(['sign_unlock_signer', 'sign_renew_signer_link']));
-    expect(names).toHaveLength(25);
+    expect(names).toHaveLength(26);
   });
 
   it('débloque via la fonction serveur, avec le propriétaire comme auteur', async () => {

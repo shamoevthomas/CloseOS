@@ -107,6 +107,100 @@ export function pageGeometry(contract) {
   return pages
 }
 
+const TEXT_PAGE_H = 1123 // pas entre deux feuilles d'un contrat rédigé dans l'app (PG_H de src/lib/signPaging.ts)
+const MAX_TEXT_PAGES = 50
+
+/** Octets du PDF d'un contrat, où qu'il soit rangé (ligne ou Storage), ou null. */
+async function contractPdfBytes(c) {
+  if (c.pdf_path) return await db.storageDownload(BUCKET, c.pdf_path)
+  const rows = await db.select(`sign_contracts?id=eq.${c.id}&select=pdf_data&limit=1`)
+  const data = rows && rows[0] && rows[0].pdf_data
+  return data ? Buffer.from(String(data).split(',').pop(), 'base64') : null
+}
+
+/**
+ * Pages réelles d'un contrat PDF, et position du texte si `withText`. Le `page_count` enregistré n'est pas
+ * fiable (l'app a longtemps écrit 1 pour tout PDF importé) : on relit le fichier, et on corrige un brouillon.
+ */
+export async function contractLayout(ctx, c, withText = false) {
+  if (c.source_type !== 'pdf' || (c.page_sizes && !withText)) return { pages: pageGeometry(c), text: null }
+  const bytes = await contractPdfBytes(c)
+  if (!bytes) return { pages: pageGeometry(c), text: null }
+  let text = null
+  let sizes = null
+  if (withText && ctx.readPdfLayout) {
+    try { text = await ctx.readPdfLayout(bytes, PAGE_W) } catch (e) { console.error('[sign] lecture du texte du PDF', e) }
+  }
+  if (text) sizes = text.map(({ w, h }) => ({ w, h }))
+  else if (ctx.measurePdf) {
+    try { sizes = await ctx.measurePdf(bytes) } catch (e) { console.error('[sign] mesure du PDF', e) }
+  }
+  const count = sizes ? sizes.length : Math.max(c.page_count || 1, roughPageCount(bytes))
+  if (count !== c.page_count && c.status === 'draft') await db.update('sign_contracts', `id=eq.${c.id}`, { page_count: count })
+  return { pages: pageGeometry({ page_count: count, page_sizes: sizes }), text }
+}
+
+const plain = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase()
+
+/** Coin haut-gauche d'un champ w×h posé par rapport à un texte du PDF. Refuse d'inventer si absent ou ambigu. */
+function anchorPosition(f, i, text, w, h) {
+  const needle = plain(f.anchor_text)
+  if (!needle) throw invalid(`fields[${i}].anchor_text vide.`)
+  const found = []
+  text.forEach((p, idx) => {
+    if (f.page != null && Number(f.page) !== idx + 1) return
+    for (const line of p.lines) {
+      const hay = plain(line.text)
+      for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + needle.length)) {
+        const unit = line.w / Math.max(1, hay.length)
+        found.push({ page: idx + 1, line, x: line.x + at * unit, w: needle.length * unit })
+      }
+    }
+  })
+  if (!found.length) throw invalid(`fields[${i}] : texte « ${f.anchor_text} » introuvable${f.page != null ? ` page ${f.page}` : ''}. Lis le document avec sign_read_document.`)
+  if (found.length > 1 && f.anchor_occurrence == null) {
+    const list = found.slice(0, 8).map((m, n) => `${n + 1}) p.${m.page} « ${m.line.text.slice(0, 70)} »`).join(' ; ')
+    throw invalid(`fields[${i}] : « ${f.anchor_text} » apparaît ${found.length} fois, précise page ou anchor_occurrence : ${list}`)
+  }
+  const m = found[Number(f.anchor_occurrence ?? 1) - 1]
+  if (!m) throw invalid(`fields[${i}].anchor_occurrence hors limites (${found.length} trouvée(s)).`)
+  const { y, h: lh } = m.line
+  const pos = {
+    right: [m.x + m.w + 8, y + lh / 2 - h / 2],
+    below: [m.x, y + lh + 6],
+    above: [m.x, y - h - 4],
+    over: [m.x, y + lh / 2 - h / 2],
+  }[f.anchor_position ?? 'below']
+  if (!pos) throw invalid(`fields[${i}].anchor_position invalide (below | right | above | over).`)
+  return { page: m.page, x: pos[0], y: pos[1] }
+}
+
+/** Contenu d'un contrat avec la position de chaque ligne (fractions de page), pour viser juste. */
+export async function readDocument(ctx, contractId, page) {
+  const c = await getOwnedContract(ctx, contractId)
+  if (c.source_type !== 'pdf') {
+    const rows = await db.select(`sign_contracts?id=eq.${c.id}&select=content_html&limit=1`)
+    const html = String((rows && rows[0] && rows[0].content_html) || '').replace(/data:[^"')\s]+/g, '[image]')
+    return { contract_id: c.id, source_type: 'text', html: html.slice(0, 60000), truncated: html.length > 60000 }
+  }
+  const { pages, text } = await contractLayout(ctx, c, true)
+  if (page != null && !(Number.isInteger(Number(page)) && page >= 1 && page <= pages.length)) throw invalid(`page ${page} hors limites (${pages.length} page(s)).`)
+  const pct = (v, total) => Math.round((v / total) * 1000) / 1000
+  let left = 800
+  let truncated = false
+  const out = pages.filter((p) => page == null || p.page === Number(page)).map((p) => {
+    const lines = text ? text[p.page - 1].lines : []
+    const kept = lines.slice(0, left)
+    left -= kept.length
+    if (kept.length < lines.length) truncated = true
+    return { page: p.page, lines: kept.map((l) => ({ text: l.text, x_pct: pct(l.x, p.width_px), y_pct: pct(l.y, p.height_px), w_pct: pct(l.w, p.width_px), h_pct: pct(l.h, p.height_px) })) }
+  })
+  return {
+    contract_id: c.id, source_type: 'pdf', page_count: pages.length, pages: out, truncated,
+    ...(out.every((p) => !p.lines.length) ? { note: 'Aucun texte lisible (PDF scanné ?) : place avec x_pct / y_pct.' } : {}),
+  }
+}
+
 // ───────── Lecture avec contrôle du propriétaire ─────────
 
 const CONTRACT_COLS = 'id,user_id,title,status,source_type,page_count,page_sizes,pdf_path,signer_count,signing_order,verification_method,locked,is_template,document_hash,sealed_hash,certificate_path,certificate_id,certified_at,purge_hold,created_at,updated_at,sent_at,viewed_at,signed_at,paid_at'
@@ -265,7 +359,8 @@ export async function createContract(ctx, input) {
 
 /**
  * Pose des champs libres sur un brouillon. Position en fraction de la page (x_pct, y_pct, 0 à 1,
- * recommandé) ou en pixels du repère largeur 794. Les pages non A4 utilisent leur hauteur réelle.
+ * recommandé), en pixels du repère largeur 794, ou par rapport à un texte du PDF (anchor_text).
+ * x/y = coin haut-gauche du champ. Les pages non A4 utilisent leur hauteur réelle.
  */
 export async function placeFields(ctx, contractId, input) {
   const fields = input.fields
@@ -273,7 +368,13 @@ export async function placeFields(ctx, contractId, input) {
   if (fields.length > 200) throw invalid('200 champs au maximum par appel.')
   const c = await getOwnedContract(ctx, contractId)
   assertEditable(c)
-  const pages = pageGeometry(c)
+  const isText = c.source_type !== 'pdf'
+  const anchored = fields.some((f) => f.anchor_text != null)
+  if (anchored && isText) throw invalid('anchor_text : PDF uniquement. Pour un contrat rédigé, utilise page + x_pct / y_pct.')
+  const layout = await contractLayout(ctx, c, !isText && !!ctx.readPdfLayout)
+  // Contrat rédigé : le nombre de feuilles n'est connu qu'à l'affichage, on accepte les suivantes.
+  const pages = isText ? pageGeometry({ page_count: MAX_TEXT_PAGES }) : layout.pages
+  if (anchored && !layout.text) throw invalid('Texte du PDF illisible : utilise page + x_pct / y_pct.')
 
   const maxFromFields = fields.filter((f) => (f.assignee ?? 'signer') === 'signer').reduce((m, f) => Math.max(m, Number(f.signer_index ?? 1)), 0)
   const maxFromArg = (input.signers || []).reduce((m, s) => Math.max(m, s.index), 0)
@@ -288,7 +389,10 @@ export async function placeFields(ctx, contractId, input) {
     if (!FIELD_TYPES.has(type)) throw invalid(`fields[${i}].type inconnu : ${type}`)
     const assignee = f.assignee ?? 'signer'
     if (!['signer', 'owner'].includes(assignee)) throw invalid(`fields[${i}].assignee invalide (signer | owner).`)
-    const page = Number(f.page ?? 1)
+    const anchor = f.anchor_text != null
+      ? anchorPosition(f, i, layout.text, Number(f.w ?? sizeFor(type).w), Number(f.h ?? sizeFor(type).h))
+      : null
+    const page = anchor ? anchor.page : Number(f.page ?? 1)
     if (!Number.isInteger(page) || page < 1 || page > pages.length) throw invalid(`fields[${i}].page ${f.page} hors limites (${pages.length} page(s)).`)
     const { width_px: pw, height_px: ph } = pages[page - 1]
     for (const k of ['x_pct', 'y_pct', 'w_pct', 'h_pct']) {
@@ -296,15 +400,18 @@ export async function placeFields(ctx, contractId, input) {
     }
     const w = Math.round(f.w_pct != null ? f.w_pct * pw : (f.w ?? sizeFor(type).w))
     const h = Math.round(f.h_pct != null ? f.h_pct * ph : (f.h ?? sizeFor(type).h))
-    const x = clamp(Math.round(f.x_pct != null ? f.x_pct * pw : (f.x ?? 0)), 0, Math.max(0, pw - w))
-    const y = clamp(Math.round(f.y_pct != null ? f.y_pct * ph : (f.y ?? 0)), 0, Math.max(0, ph - h))
+    const x = clamp(Math.round(anchor ? anchor.x : f.x_pct != null ? f.x_pct * pw : (f.x ?? 0)), 0, Math.max(0, pw - w))
+    const y = clamp(Math.round(anchor ? anchor.y : f.y_pct != null ? f.y_pct * ph : (f.y ?? 0)), 0, Math.max(0, ph - h))
     const signer_index = assignee === 'signer' ? Number(f.signer_index ?? 1) : null
     if (signer_index != null && !(signer_index >= 1 && signer_index <= 10)) throw invalid(`fields[${i}].signer_index invalide.`)
     rows.push({
-      contract_id: c.id, field_type: type, placement: 'free', page, pos_x: x, pos_y: y, width: w, height: h,
+      contract_id: c.id, field_type: type, placement: 'free',
+      // Contrat rédigé : une seule surface continue, les feuilles se suivent verticalement (page 1 en base).
+      page: isText ? 1 : page, pos_x: x, pos_y: isText ? (page - 1) * TEXT_PAGE_H + y : y, width: w, height: h,
       assignee, signer_index, label: f.label ?? null, value: f.value ?? null, required: f.required !== false, sort_order: sort++,
     })
-    summary.push({ type, page, x, y, w, h, assignee, signer_index })
+    const covered = layout.text ? layout.text[page - 1].lines.filter((l) => l.x < x + w - 4 && l.x + l.w > x + 4 && l.y < y + h - 4 && l.y + l.h > y + 4 && !/^[\s._…-]+$/.test(l.text)) : []
+    summary.push({ type, page, x, y, w, h, assignee, signer_index, ...(covered.length ? { covers_text: covered.map((l) => l.text.slice(0, 80)) } : {}) })
   })
 
   const existing = await db.select(`sign_contract_signers?contract_id=eq.${c.id}&select=signer_index`)

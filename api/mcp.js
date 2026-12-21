@@ -12,8 +12,8 @@
 // GARDE-FOU : ne crée QUE des brouillons (status='draft') et refuse de modifier un contrat
 // envoyé/signé/verrouillé. Multi-comptes : chaque clé agit pour son seul propriétaire, via la
 // clé service-role et un filtre user_id explicite sur chaque requête.
-// Note PDF : sans pdf-lib, les dimensions de page sont approximées en A4 (794×1122 px) ;
-// le placement x_pct/y_pct reste bon pour de l'A4 et est ajustable dans l'éditeur.
+// Note PDF : pages et texte sont lus par api/_lib/sign-pdf.js (bibliothèques chargées à la demande) ;
+// si la lecture échoue, repli sur un compte approximatif et des pages A4 (794×1122 px).
 // Import, pose de champs, envoi, statut, déblocage et nouveau lien passent par la couche de
 // service partagée avec l'API REST (api/_lib/sign-service.js).
 // ─────────────────────────────────────────────────────────────────────────────
@@ -21,6 +21,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { corsOrigin, extractMcpKey, hashMcpKey } from './_lib/sign-security.js'
 import * as svc from './_lib/sign-service.js'
+import { measurePdf, readPdfLayout } from './_lib/sign-pdf.js'
 
 export const config = { maxDuration: 30 }
 
@@ -70,7 +71,7 @@ async function ownerId() {
 function ownerEmailCtx() { const s = als.getStore(); return (s && s.ownerEmail) || '' }
 // Contexte de la couche de service : PDF en base64 dans la ligne (éditeur actuel), aucun email.
 async function svcCtx() {
-  return { ownerId: await ownerId(), ownerEmail: ownerEmailCtx(), via: 'mcp', appUrl: APP_URL, storage: 'inline' }
+  return { ownerId: await ownerId(), ownerEmail: ownerEmailCtx(), via: 'mcp', appUrl: APP_URL, storage: 'inline', measurePdf, readPdfLayout }
 }
 
 // Résout le propriétaire à partir de sa clé : recherche par empreinte SHA-256 (sign_users.mcp_key_hash).
@@ -196,7 +197,7 @@ const impl = {
       contract_id: contract.id, status: contract.status, source_type: contract.source_type,
       page_count: contract.page_count, pages: svc.pageGeometry(contract).map((p) => ({ page: p.page, width_px: p.width_px, height_px: p.height_px })),
       editor_url: `${APP_URL}/sign/app/contrat/${contract.id}`,
-      next: 'Utilise sign_place_fields pour poser les champs (x_pct/y_pct recommandé).',
+      next: 'Pour un PDF : sign_read_document pour lire les pages, puis sign_place_fields (anchor_text recommandé).',
     }
   },
 
@@ -204,7 +205,13 @@ const impl = {
     if (!args.contract_id) throw new Error('contract_id requis.')
     await getOwnedContract(args.contract_id, 'id,user_id')
     const out = await svc.placeFields(await svcCtx(), args.contract_id, args)
-    return { ...out, editor_url: `${APP_URL}/sign/app/contrat/${out.contract_id}` }
+    return { ...out, editor_url: `${APP_URL}/sign/app/contrat/${out.contract_id}`, note: "Si le contrat est ouvert dans l'éditeur, l'onglet doit être rechargé avant toute modification, sinon il écrase ces champs." }
+  },
+
+  async sign_read_document(args) {
+    if (!args.contract_id) throw new Error('contract_id requis.')
+    await getOwnedContract(args.contract_id, 'id,user_id')
+    return await svc.readDocument(await svcCtx(), args.contract_id, args.page)
   },
 
   async sign_get_status(args) {
@@ -230,14 +237,15 @@ const impl = {
 
   async sign_get_contract(args) {
     if (!args.contract_id) throw new Error('contract_id requis.')
-    const c = await getOwnedContract(args.contract_id, 'id,user_id,title,status,source_type,page_count,page_sizes,signer_count,signing_order,locked,created_at,updated_at')
-    const pages = svc.pageGeometry(c).map((p) => ({ page: p.page, width_px: p.width_px, height_px: p.height_px }))
+    const c = await getOwnedContract(args.contract_id, 'id,user_id,title,status,source_type,page_count,page_sizes,pdf_path,signer_count,signing_order,locked,created_at,updated_at')
+    const layout = await svc.contractLayout(await svcCtx(), c)
+    const pages = layout.pages.map((p) => ({ page: p.page, width_px: p.width_px, height_px: p.height_px }))
     const signers = await sbSelect(`sign_contract_signers?contract_id=eq.${c.id}&select=signer_index,name,email,phone,status,signed_at&order=signer_index.asc`)
     const fields = await sbSelect(`sign_contract_fields?contract_id=eq.${c.id}&select=id,field_type,page,pos_x,pos_y,width,height,assignee,signer_index,label,value,placement&order=sort_order.asc`)
     return {
-      contract: { id: c.id, title: c.title, status: c.status, source_type: c.source_type, page_count: c.page_count, signer_count: c.signer_count, signing_order: c.signing_order, locked: c.locked, created_at: c.created_at, updated_at: c.updated_at },
+      contract: { id: c.id, title: c.title, status: c.status, source_type: c.source_type, page_count: pages.length, signer_count: c.signer_count, signing_order: c.signing_order, locked: c.locked, created_at: c.created_at, updated_at: c.updated_at },
       pages, signers: signers || [],
-      fields: (fields || []).map((f) => ({ id: f.id, type: f.field_type, page: f.page, x: f.pos_x, y: f.pos_y, w: f.width, h: f.height, assignee: f.assignee, signer_index: f.signer_index, label: f.label, value: f.value, placement: f.placement })),
+      fields: (fields || []).map((f) => ({ id: f.id, type: f.field_type, page: f.page, x: f.pos_x, y: f.pos_y, w: f.width, h: f.height, assignee: f.assignee, signer_index: f.signer_index, label: f.label, value: String(f.value ?? '').startsWith('data:') ? '[image de signature]' : f.value, placement: f.placement })),
       editor_url: `${APP_URL}/sign/app/contrat/${c.id}`,
     }
   },
@@ -390,7 +398,7 @@ const impl = {
     if (args.pdf_base64 || args.pdf_url) {
       const bytes = await svc.loadPdfBytes(args)
       patch.source_type = 'pdf'; patch.pdf_data = `data:application/pdf;base64,${bytes.toString('base64')}`; patch.content_html = null
-      patch.page_count = svc.roughPageCount(bytes); patch.page_sizes = null
+      patch.page_count = (await measurePdf(bytes).catch(() => null))?.length || svc.roughPageCount(bytes); patch.page_sizes = null
     } else if (args.html != null) {
       patch.source_type = 'text'; patch.content_html = String(args.html) || '<p><br></p>'; patch.pdf_data = null; patch.page_count = 1
     }
@@ -519,9 +527,12 @@ const FIELD_ITEM = {
   type: 'object',
   properties: {
     type: { type: 'string', description: 'signature | initials | name | date | time | email | tel | address | city | siret | siren | tva | company_id | ape | checkbox | text' },
+    anchor_text: { type: 'string', description: "RECOMMANDÉ pour un PDF : texte exact présent dans le document (ex. « Signature du client »). Le champ est placé par rapport à lui ; page et position sont calculées." },
+    anchor_position: { type: 'string', enum: ['below', 'right', 'above', 'over'], description: 'Où poser le champ par rapport à anchor_text : below = dessous (défaut), right = à droite, above = au-dessus, over = à la place (ex. pointillés).' },
+    anchor_occurrence: { type: 'integer', description: 'Si anchor_text apparaît plusieurs fois : laquelle (1 = première). « page » limite aussi la recherche.' },
     page: { type: 'integer', description: 'Page (1-based, défaut 1)' },
-    x_pct: { type: 'number', description: 'X en fraction de la largeur (0=gauche,1=droite). Recommandé.' },
-    y_pct: { type: 'number', description: 'Y en fraction de la hauteur (0=haut,1=bas). Recommandé.' },
+    x_pct: { type: 'number', description: 'X du coin GAUCHE du champ, en fraction de la largeur (0=gauche,1=droite).' },
+    y_pct: { type: 'number', description: 'Y du HAUT du champ, en fraction de la hauteur (0=haut,1=bas).' },
     x: { type: 'number', description: 'X en pixels (repère largeur 794), si x_pct absent' },
     y: { type: 'number', description: 'Y en pixels, si y_pct absent' },
     w: { type: 'number' }, h: { type: 'number' },
@@ -554,7 +565,7 @@ const TOOLS = [
   },
   {
     name: 'sign_place_fields',
-    description: "Ajoute des champs positionnés (signature, date, texte, checkbox, coordonnées…) à un contrat EN BROUILLON. Coordonnées recommandées en fractions x_pct/y_pct ∈ [0,1] (repère page A4 794×1122). REFUSE si le contrat n'est pas 'draft' ou verrouillé.",
+    description: "Ajoute des champs positionnés (signature, date, texte, checkbox, coordonnées…) à un contrat EN BROUILLON. Pour un PDF, lis d'abord le document avec sign_read_document, puis place chaque champ avec anchor_text, ou page + x_pct/y_pct ∈ [0,1] (coin haut-gauche du champ). Vérifie covers_text dans la réponse : le champ recouvre ce texte. REFUSE si le contrat n'est pas 'draft' ou verrouillé.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -566,6 +577,7 @@ const TOOLS = [
       required: ['contract_id', 'fields'],
     },
   },
+  { name: 'sign_read_document', description: "Lit le contenu d'un contrat : pour un PDF, chaque ligne de texte avec sa page et sa position (fractions x_pct/y_pct). À appeler avant sign_place_fields pour savoir où vont les champs.", inputSchema: { type: 'object', properties: { contract_id: { type: 'string' }, page: { type: 'integer', description: 'Limiter à une page (défaut : toutes)' } }, required: ['contract_id'] } },
   { name: 'sign_get_status', description: "Statut de signature d'un contrat : global (draft/sent/viewed/signed/paid) + détail par signataire. Indique fully_signed.", inputSchema: { type: 'object', properties: { contract_id: { type: 'string' } }, required: ['contract_id'] } },
   { name: 'sign_list_contracts', description: 'Liste les contrats du propriétaire (id, titre, statut, dates). Filtre optionnel par statut.', inputSchema: { type: 'object', properties: { status: { type: 'string', enum: ['draft', 'sent', 'viewed', 'signed', 'paid'] }, limit: { type: 'integer', description: 'Défaut 25, max 100' } } } },
   { name: 'sign_get_contract', description: 'Détail d’un contrat : signataires, champs posés, dimensions de page.', inputSchema: { type: 'object', properties: { contract_id: { type: 'string' } }, required: ['contract_id'] } },

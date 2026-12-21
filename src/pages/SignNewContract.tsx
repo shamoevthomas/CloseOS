@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FileText, FileUp, Loader2, X } from 'lucide-react';
 import { createContract, updateContract } from '../lib/signContracts';
 import { THEMES, CONTRACT_TEMPLATE_HTML, THEME_CSS, type ThemeId } from '../lib/signThemes';
+import { countPdfPages } from '../lib/signPdfThumb';
 import { useSignLang } from '../contexts/SignLangContext';
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -61,8 +62,9 @@ export default function SignNewContract() {
     setBusy(true);
     try {
       const dataUrl = await fileToDataUrl(file);
+      const pageCount = await countPdfPages(dataUrl); // le connecteur MCP et l'API s'y fient pour placer les champs
       const id = await createContract({ title: file.name.replace(/\.pdf$/i, ''), content_html: '', theme: 'blank' });
-      await updateContract(id, { source_type: 'pdf', pdf_data: dataUrl, content_html: null, page_count: 1, ...(contactId ? { contact_id: contactId } : {}) });
+      await updateContract(id, { source_type: 'pdf', pdf_data: dataUrl, content_html: null, page_count: pageCount, ...(contactId ? { contact_id: contactId } : {}) });
       navigate(`/sign/app/contrat/${id}`);
     } catch (err) {
       console.error('[sign] import PDF', err);

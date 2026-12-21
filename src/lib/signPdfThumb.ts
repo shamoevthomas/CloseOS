@@ -29,3 +29,13 @@ export async function renderPdfFirstPage(dataUrl: string, targetW = 480): Promis
     return null;
   }
 }
+
+/** Nombre réel de pages d'un PDF (data URL). Échoue si le fichier est illisible. */
+export async function countPdfPages(dataUrl: string): Promise<number> {
+  const task = pdfjsLib.getDocument({ data: dataUrlToBytes(dataUrl) });
+  try {
+    return (await task.promise).numPages;
+  } finally {
+    await task.destroy();
+  }
+}

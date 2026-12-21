@@ -148,7 +148,7 @@
 |---|---|---|---|
 | `sign_import_contract` | `title`, `pdf_base64` \| `pdf_url` \| `html`, `contact_email`, `contact_name` | `contract_id`, `page_count`, `pages`, `editor_url` | 236 / 630 |
 | `sign_update_contract` | `contract_id`, `title`, `html`, `theme`, `pdf_*` (brouillon uniquement) | — | 488 / 711 |
-| `sign_place_fields` | `contract_id`, `fields[]` (`type`, `page`, `x_pct`/`y_pct` ou `x`/`y`, `w`, `h`, `assignee`, `signer_index`, `label`, `value`), `mode`, `signers[]` | champs ajoutés | 265 / 646 |
+| `sign_place_fields` | `contract_id`, `fields[]` (`type`, `anchor_text`/`anchor_position`/`anchor_occurrence` ou `page`, `x_pct`/`y_pct` ou `x`/`y`, `w`, `h`, `assignee`, `signer_index`, `label`, `value`), `mode`, `signers[]` | champs ajoutés | 265 / 646 |
 | `sign_configure_contract` | `verification_method`, `payment`, `is_template`, `signing_order`, `signers[]` | — | 355 / 663 |
 | `sign_get_signer_links` | `contract_id` | `signer_links` | 524 / 732 |
 | `sign_send_contract` | `contract_id` | passe en `sent` et renvoie les liens, **sans email** | 403 / 691 |
