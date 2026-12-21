@@ -42,7 +42,6 @@ import {
   X,
   FileText,
   GripVertical,
-  Move,
   FileUp,
   Image as ImageIcon,
   Palette,
@@ -84,6 +83,7 @@ import { emailSignedPdf, buildSignedPdfBlob, buildSignedPdfDataUri } from '../li
 import { generateCertificate, getCertificateUrl, tryServerCertificate } from '../lib/signCertificate';
 import { isValidEmail, CHECKBOX_DEFAULT_TEXT, todayLocalISO, nowLocalHM, isSignatureType } from '../lib/signFieldsMeta';
 import { PG_H, PG_GAP, paginateEl, PAGED_CSS } from '../lib/signPaging';
+import { activeScroller, distanceToBox, nearestPage, placeOnPage, useSignDrag, type DragItem, type PageBox } from '../lib/signDrag';
 import SignPagedDoc from '../components/SignPagedDoc';
 import SignSubscriptionPanel from '../components/SignSubscriptionPanel';
 import SignContractActivity from '../components/SignContractActivity';
@@ -95,8 +95,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 /**
  * CloseOS Sign — Éditeur de contrat (DA Sign).
  * Deux sources :
- *  - 'text' : feuille A4 éditable (clic = champ inline, drag = inline/libre)
- *  - 'pdf'  : PDF importé (rendu pdf.js) ; SEULS les champs en drag & drop (libres) marchent.
+ *  - 'text' : feuille A4 éditable (clic = champ inline, glisser = inline/libre)
+ *  - 'pdf'  : PDF importé (rendu pdf.js) ; champs libres uniquement (clic = page affichée, glisser = où l'on veut).
  * Persistance Supabase (tables sign_*).
  */
 
@@ -169,10 +169,9 @@ function caretRangeFromPoint(x: number, y: number): Range | null {
   return null;
 }
 
-const DND_MIME = 'application/x-sign-field';
-
 type Role = 'owner' | 'signer';
 type Field = { id: string; type: string; x: number; y: number; w: number; h: number; page: number; role: Role; signerIndex?: number | null; label: string; value?: string };
+type DragPayload = { kind: 'new'; type: string } | { kind: 'field'; field: Field } | { kind: 'image'; image: OverlayImage };
 type PdfPage = { width: number; height: number; dataUrl: string };
 
 // Document vierge à la création (feuille blanche, sans modèle)
@@ -291,7 +290,7 @@ export default function SignContractEditor() {
   const [showTitlePrompt, setShowTitlePrompt] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [duplicating, setDuplicating] = useState(false);
-  const [dropGhost, setDropGhost] = useState<{ page: number; mode: 'inline' | 'free'; x: number; y: number; h?: number } | null>(null);
+  const [dropGhost, setDropGhost] = useState<{ x: number; y: number; h: number } | null>(null); // repère d'insertion dans le texte
   const [contractId, setContractId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [dirty, setDirty] = useState(0);
@@ -378,6 +377,10 @@ export default function SignContractEditor() {
   const sourceTypeRef = useRef(sourceType);
   const statusRef = useRef(status);
   const scrollAreaRef = useRef<HTMLDivElement>(null);
+  // Édition : zone qui défile (colonne du document sur ordinateur, corps entier sur mobile) + panneau champs
+  const docScrollRef = useRef<HTMLDivElement>(null);
+  const bodyScrollRef = useRef<HTMLDivElement>(null);
+  const fieldsPanelRef = useRef<HTMLElement>(null);
   const scrollTopView = () => requestAnimationFrame(() => scrollAreaRef.current?.scrollTo({ top: 0 }));
 
   const persist = useCallback(() => setDirty((d) => d + 1), []);
@@ -1147,12 +1150,32 @@ export default function SignContractEditor() {
     persist();
   };
 
-  // Clic panneau : texte → inline ; pdf → champ libre au centre de la page 1
+  // Pages affichées, en coordonnées écran (mode texte = une seule surface continue)
+  const pageBoxes = (): PageBox[] => {
+    const nums = sourceTypeRef.current === 'pdf' ? pdfPages.map((_, i) => i + 1) : [1];
+    return nums.flatMap((page) => {
+      const r = surfaceEl(page)?.getBoundingClientRect();
+      return r ? [{ page, left: r.left, top: r.top, right: r.right, bottom: r.bottom }] : [];
+    });
+  };
+  const editScroller = () => activeScroller([docScrollRef.current, bodyScrollRef.current]);
+
+  // Clic panneau : texte → inline ; pdf → champ libre au centre de la partie visible du document
   const onPanelClick = (type: string) => {
+    if (fieldDrag.wasDragged()) return; // clic émis à la fin d'un glisser
     if (sourceTypeRef.current === 'pdf') {
-      const el = surfaceEl(1);
-      const x = el ? el.clientWidth / 2 - 40 : 80;
-      addField(type, x, 80 + (fields.length % 6) * 16, 1);
+      const view = editScroller()?.getBoundingClientRect();
+      const top = Math.max(0, view?.top ?? 0);
+      const bottom = Math.min(window.innerHeight, view?.bottom ?? window.innerHeight);
+      const cy = (top + bottom) / 2;
+      const boxes = pageBoxes();
+      if (!boxes.length) return;
+      const cx = (boxes[0].left + boxes[0].right) / 2;
+      const target = nearestPage(boxes, cx, cy)!;
+      const size = fieldDefaultSize(type);
+      const shift = (fields.length % 6) * 16; // évite d'empiler exactement les champs
+      const pos = placeOnPage(target, cx, cy + shift, size.w / 2, size.h / 2, size.w, size.h);
+      addField(type, pos.x, pos.y, pos.page);
     } else {
       insertFieldInline(type);
     }
@@ -1168,20 +1191,21 @@ export default function SignContractEditor() {
     persist();
   };
 
-  // Déplacement d'un champ posé
-  const moveState = useRef<{ id: string; page: number; dx: number; dy: number; sig: boolean; moved: boolean } | null>(null);
+  // Déplacement d'un champ posé (d'une page à l'autre) : voir `fieldDrag`
   const resizeState = useRef<{ id: string; page: number; sx: number; sy: number; sw: number; sh: number } | null>(null);
 
-  const onFieldMouseDown = (e: React.MouseEvent, f: Field) => {
+  const startMove = (e: React.PointerEvent, payload: DragPayload, page: number, box: { x: number; y: number; w: number; h: number }) => {
     if (validated) return;
+    if ((e.target as HTMLElement).closest('button, input, [data-resize]')) return; // supprimer / renommer / redimensionner
+    const r = surfaceEl(page)?.getBoundingClientRect();
+    if (!r) return;
+    e.stopPropagation();
+    fieldDrag.start(e, { payload, w: box.w, h: box.h, dx: e.clientX - r.left - box.x, dy: e.clientY - r.top - box.y });
+  };
+  // Empêche la sélection de texte et garde le curseur de l'éditeur en place
+  const holdMouse = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const el = surfaceEl(f.page);
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    moveState.current = { id: f.id, page: f.page, dx: e.clientX - (r.left + f.x), dy: e.clientY - (r.top + f.y), sig: isSignatureType(f.type), moved: false };
-    window.addEventListener('mousemove', onWindowMouseMove);
-    window.addEventListener('mouseup', onWindowMouseUp);
   };
 
   const onResizeMouseDown = (e: React.MouseEvent, f: Field) => {
@@ -1193,21 +1217,8 @@ export default function SignContractEditor() {
     window.addEventListener('mouseup', onWindowMouseUp);
   };
 
-  // Déplacement / redimensionnement des images libres
-  const imgMoveState = useRef<{ id: string; page: number; dx: number; dy: number } | null>(null);
+  // Redimensionnement des images libres
   const imgResizeState = useRef<{ id: string; page: number; sx: number; sy: number; sw: number; sh: number } | null>(null);
-
-  const onImgMouseDown = (e: React.MouseEvent, im: OverlayImage) => {
-    if (validated) return;
-    e.preventDefault();
-    e.stopPropagation();
-    const el = surfaceEl(im.page);
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    imgMoveState.current = { id: im.id, page: im.page, dx: e.clientX - (r.left + im.x), dy: e.clientY - (r.top + im.y) };
-    window.addEventListener('mousemove', onWindowMouseMove);
-    window.addEventListener('mouseup', onWindowMouseUp);
-  };
 
   const onImgResizeMouseDown = (e: React.MouseEvent, im: OverlayImage) => {
     if (validated) return;
@@ -1219,7 +1230,7 @@ export default function SignContractEditor() {
   };
 
   const onWindowMouseMove = useCallback((e: MouseEvent) => {
-    // Images libres (redimensionnement proportionnel + déplacement)
+    // Images libres (redimensionnement proportionnel)
     const irz = imgResizeState.current;
     if (irz) {
       const el = pdfPageRefs.current[irz.page] ?? textPageRef.current;
@@ -1227,22 +1238,6 @@ export default function SignContractEditor() {
       const ar = irz.sh > 0 ? irz.sw / irz.sh : 1;
       const w = Math.max(40, Math.min(maxW, irz.sw + (e.clientX - irz.sx)));
       setImages((prev) => prev.map((im) => (im.id === irz.id ? { ...im, w, h: w / ar } : im)));
-      return;
-    }
-    const imv = imgMoveState.current;
-    if (imv) {
-      const el = pdfPageRefs.current[imv.page] ?? textPageRef.current;
-      if (!el) return;
-      const r = el.getBoundingClientRect();
-      const x = e.clientX - r.left - imv.dx;
-      const y = e.clientY - r.top - imv.dy;
-      setImages((prev) =>
-        prev.map((im) =>
-          im.id === imv.id
-            ? { ...im, x: Math.max(0, Math.min(el.clientWidth - im.w, x)), y: Math.max(0, Math.min(el.clientHeight - im.h, y)) }
-            : im,
-        ),
-      );
       return;
     }
     const rz = resizeState.current;
@@ -1253,35 +1248,11 @@ export default function SignContractEditor() {
       const w = Math.max(48, Math.min(maxW, rz.sw + (e.clientX - rz.sx)));
       const h = Math.max(20, Math.min(maxH, rz.sh + (e.clientY - rz.sy)));
       setFields((prev) => prev.map((f) => (f.id === rz.id ? { ...f, w, h } : f)));
-      return;
     }
-    const st = moveState.current;
-    if (!st) return;
-    st.moved = true; // un déplacement réel a eu lieu → ce n'est pas un simple clic
-    const el = pdfPageRefs.current[st.page] ?? textPageRef.current;
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    const x = e.clientX - r.left - st.dx;
-    const y = e.clientY - r.top - st.dy;
-    setFields((prev) =>
-      prev.map((f) =>
-        f.id === st.id
-          ? { ...f, x: Math.max(0, Math.min(el.clientWidth - f.w, x)), y: Math.max(0, Math.min(el.clientHeight - f.h, y)) }
-          : f,
-      ),
-    );
   }, []);
 
   const onWindowMouseUp = useCallback(() => {
-    // Clic (sans déplacement) sur un champ signature → affiche la bulle ⚙️ ; sinon ferme.
-    const mv = moveState.current;
-    if (mv) {
-      if (mv.sig && !mv.moved) setSigBubbleId(mv.id);
-      else setSigBubbleId(null);
-    }
-    moveState.current = null;
     resizeState.current = null;
-    imgMoveState.current = null;
     imgResizeState.current = null;
     window.removeEventListener('mousemove', onWindowMouseMove);
     window.removeEventListener('mouseup', onWindowMouseUp);
@@ -1295,81 +1266,96 @@ export default function SignContractEditor() {
     [onWindowMouseMove, onWindowMouseUp],
   );
 
-  // ---- Drag & drop panneau → surface ----
-  const handleFieldDragStart = (e: React.DragEvent, type: string) => {
-    e.dataTransfer.setData(DND_MIME, type);
-    e.dataTransfer.effectAllowed = 'copy';
-  };
-
+  // ---- Glisser : panneau → document, et déplacement des champs / images posés ----
   const textRangeAt = (clientX: number, clientY: number): Range | null => {
     const editor = editorRef.current;
     const range = caretRangeFromPoint(clientX, clientY);
     if (!editor || !range || !editor.contains(range.startContainer)) return null;
     const rect = range.getBoundingClientRect();
-    const onText = rect.height > 0 && clientY >= rect.top - 2 && clientY <= rect.bottom + 2;
+    // Le navigateur renvoie le bout de ligne le plus proche : à distance du texte, on est dans le blanc → pose libre.
+    const onText = rect.height > 0 && clientY >= rect.top - 2 && clientY <= rect.bottom + 2 && Math.abs(clientX - rect.left) <= 16;
     return onText ? range : null;
   };
 
-  const handleSurfaceDragOver = (e: React.DragEvent, page: number) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
-    const el = surfaceEl(page);
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    if (sourceTypeRef.current === 'text') {
-      const tr = textRangeAt(e.clientX, e.clientY);
-      if (tr) {
-        const rect = tr.getBoundingClientRect();
-        setDropGhost({ page, mode: 'inline', x: rect.left - r.left, y: rect.top - r.top, h: rect.height || 18 });
-        return;
-      }
+  // Insère un champ dans le texte, à l'endroit visé
+  const insertChipAt = (type: string, tr: Range) => {
+    const chip = document.createElement('span');
+    chip.className = 'sign-field';
+    chip.setAttribute('data-field', type);
+    chip.setAttribute('data-role', placeFor);
+    if (placeFor === 'signer') chip.setAttribute('data-signer', String(placeSignerIndexRef.current));
+    chip.setAttribute('contenteditable', 'false');
+    chip.textContent = labelOf(type);
+    const space = document.createTextNode(' ');
+    tr.insertNode(space);
+    tr.insertNode(chip);
+    const sel = window.getSelection();
+    if (sel) {
+      const a = document.createRange();
+      a.setStartAfter(space);
+      a.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(a);
+      savedRange.current = a.cloneRange();
     }
-    setDropGhost({ page, mode: 'free', x: e.clientX - r.left, y: e.clientY - r.top });
+    editorRef.current?.focus({ preventScroll: true });
+    countInline();
+    schedulePaginate();
+    persist();
   };
 
-  const handleSurfaceDragLeave = (e: React.DragEvent, page: number) => {
-    const el = surfaceEl(page);
-    if (el && !el.contains(e.relatedTarget as Node)) setDropGhost(null);
+  // Un nouveau champ ne se pose que près d'une page visible ; lâché ailleurs (ou sur le panneau), il est annulé.
+  const canDropNew = (x: number, y: number) => {
+    const view = (docScrollRef.current ?? bodyScrollRef.current)?.getBoundingClientRect();
+    const body = bodyScrollRef.current?.getBoundingClientRect();
+    if (!view || !body || distanceToBox(view, x, y) > 0 || distanceToBox(body, x, y) > 0) return false;
+    const panel = fieldsPanelRef.current?.getBoundingClientRect();
+    return !panel || distanceToBox(panel, x, y) > 0;
   };
 
-  const handleSurfaceDrop = (e: React.DragEvent, page: number) => {
-    e.preventDefault();
-    const type = e.dataTransfer.getData(DND_MIME);
-    setDropGhost(null);
-    if (!type) return;
-
-    if (sourceTypeRef.current === 'text') {
-      const tr = textRangeAt(e.clientX, e.clientY);
-      if (tr) {
-        const chip = document.createElement('span');
-        chip.className = 'sign-field';
-        chip.setAttribute('data-field', type);
-        chip.setAttribute('data-role', placeFor);
-        if (placeFor === 'signer') chip.setAttribute('data-signer', String(placeSignerIndexRef.current));
-        chip.setAttribute('contenteditable', 'false');
-        chip.textContent = labelOf(type);
-        const space = document.createTextNode(' ');
-        tr.insertNode(space);
-        tr.insertNode(chip);
-        const sel = window.getSelection();
-        if (sel) {
-          const a = document.createRange();
-          a.setStartAfter(space);
-          a.collapse(true);
-          sel.removeAllRanges();
-          sel.addRange(a);
-          savedRange.current = a.cloneRange();
+  const fieldDrag = useSignDrag<DragPayload>({
+    scrollers: () => [docScrollRef.current, bodyScrollRef.current],
+    onMove: ({ payload }, x, y) => {
+      if (payload.kind !== 'new' || sourceTypeRef.current !== 'text') return;
+      const surface = textPageRef.current?.getBoundingClientRect();
+      const rect = surface && canDropNew(x, y) ? textRangeAt(x, y)?.getBoundingClientRect() : null;
+      setDropGhost(surface && rect ? { x: rect.left - surface.left, y: rect.top - surface.top, h: rect.height || 18 } : null);
+    },
+    onDrop: (item: DragItem<DragPayload>, x, y) => {
+      const { payload, dx, dy, w, h } = item;
+      if (payload.kind === 'new') {
+        if (!canDropNew(x, y)) return;
+        const tr = sourceTypeRef.current === 'text' ? textRangeAt(x, y) : null;
+        if (tr) {
+          insertChipAt(payload.type, tr);
+          return;
         }
-        editorRef.current?.focus();
-        countInline();
-        persist();
+      }
+      const target = nearestPage(pageBoxes(), x, y);
+      if (!target) return;
+      const pos = placeOnPage(target, x, y, dx, dy, w, h);
+      if (payload.kind === 'new') {
+        addField(payload.type, pos.x, pos.y, pos.page);
         return;
       }
-    }
-    const el = surfaceEl(page);
-    if (!el) return;
-    const r = el.getBoundingClientRect();
-    addField(type, e.clientX - r.left - 30, e.clientY - r.top - 11, page);
+      if (payload.kind === 'field') setFields((prev) => prev.map((f) => (f.id === payload.field.id ? { ...f, ...pos } : f)));
+      else setImages((prev) => prev.map((im) => (im.id === payload.image.id ? { ...im, ...pos } : im)));
+      setSigBubbleId(null);
+      persist();
+    },
+    // Clic (sans déplacement) sur un champ signature → bulle ⚙️ ; sinon on la ferme.
+    onClick: ({ payload }) => {
+      if (payload.kind === 'field') setSigBubbleId(isSignatureType(payload.field.type) ? payload.field.id : null);
+    },
+    onEnd: () => setDropGhost(null),
+  });
+
+  // Un dépôt natif (fichier, texte sélectionné) sur le document ne doit rien insérer.
+  const blockNativeDrop = (e: React.DragEvent) => e.preventDefault();
+
+  const startPanelDrag = (e: React.PointerEvent, type: string) => {
+    const { w, h } = fieldDefaultSize(type);
+    fieldDrag.start(e, { payload: { kind: 'new', type }, w, h, dx: w / 2, dy: h / 2 }, true);
   };
 
   // ---- Import / retrait PDF ----
@@ -1822,18 +1808,21 @@ export default function SignContractEditor() {
     const isCheckbox = f.type === 'checkbox';
     const displayLabel = f.label?.trim() ? f.label : isCheckbox ? CHECKBOX_DEFAULT_TEXT : label;
     const editing = editLabelId === f.id;
+    const drag = fieldDrag.dragging?.payload;
+    const moving = drag?.kind === 'field' && drag.field.id === f.id;
     if (isCheckbox && !editing) {
       return (
         <div
           key={f.id}
-          onMouseDown={(e) => onFieldMouseDown(e, f)}
+          onMouseDown={holdMouse}
+        onPointerDown={readOnly ? undefined : (e) => startMove(e, { kind: 'field', field: f }, f.page, f)}
           onDoubleClick={(e) => {
             if (readOnly) return;
             e.stopPropagation();
             setEditLabelId(f.id);
           }}
           className={`sign-field-box group absolute z-20 flex select-none items-center gap-2 overflow-hidden rounded-md border border-dashed bg-[#191E1E] px-2 ${readOnly ? '' : 'cursor-move'}`}
-          style={{ left: f.x, top: f.y, width: f.w, height: f.h, borderColor: color }}
+          style={{ left: f.x, top: f.y, width: f.w, height: f.h, borderColor: color, opacity: moving ? 0.3 : 1, touchAction: 'none' }}
           title={readOnly ? undefined : lang === 'fr' ? 'Double-cliquez pour modifier le texte' : 'Double-click to edit the text'}
         >
           <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded border-2" style={{ borderColor: color }} />
@@ -1854,6 +1843,7 @@ export default function SignContractEditor() {
                 <X className="h-3 w-3" />
               </button>
               <span
+                data-resize
                 onMouseDown={(e) => onResizeMouseDown(e, f)}
                 className="absolute bottom-0 right-0 h-3 w-3 cursor-nwse-resize rounded-tl-md"
                 style={{ background: color }}
@@ -1869,14 +1859,15 @@ export default function SignContractEditor() {
       <Fragment key={f.id}>
       <div
         data-sigfield={f.id}
-        onMouseDown={(e) => onFieldMouseDown(e, f)}
+        onMouseDown={holdMouse}
+        onPointerDown={readOnly ? undefined : (e) => startMove(e, { kind: 'field', field: f }, f.page, f)}
         onDoubleClick={(e) => {
           if (readOnly) return;
           e.stopPropagation();
           setEditLabelId(f.id);
         }}
         className={`sign-field-box group absolute z-20 flex select-none items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed bg-[#191E1E] font-bold uppercase tracking-wider ${readOnly ? '' : 'cursor-move'}`}
-        style={{ left: f.x, top: f.y, width: f.w, height: f.h, borderColor: color, color }}
+        style={{ left: f.x, top: f.y, width: f.w, height: f.h, borderColor: color, color, opacity: moving ? 0.3 : 1, touchAction: 'none' }}
         title={readOnly ? undefined : lang === 'fr' ? 'Double-cliquez pour renommer' : 'Double-click to rename'}
       >
         <Icon style={{ width: iconSize, height: iconSize }} className="shrink-0" />
@@ -1915,6 +1906,7 @@ export default function SignContractEditor() {
               <X className="h-3 w-3" />
             </button>
             <span
+              data-resize
               onMouseDown={(e) => onResizeMouseDown(e, f)}
               className="absolute bottom-0 right-0 h-3 w-3 cursor-nwse-resize rounded-tl-md"
               style={{ background: color }}
@@ -1953,10 +1945,11 @@ export default function SignContractEditor() {
     <div
       key={im.id}
       data-sign-field
-      onMouseDown={readOnly ? undefined : (e) => onImgMouseDown(e, im)}
-      onClick={readOnly ? undefined : (e) => selectFreeImage(e, im)}
+      onMouseDown={readOnly ? undefined : holdMouse}
+      onPointerDown={readOnly ? undefined : (e) => startMove(e, { kind: 'image', image: im }, im.page, im)}
+      onClick={readOnly ? undefined : (e) => { if (!fieldDrag.wasDragged()) selectFreeImage(e, im); }}
       className={`group absolute z-10 ${readOnly ? '' : 'cursor-move'} ${selImg?.kind === 'free' && selImg.id === im.id ? 'outline outline-2 outline-[#CEFF8F]' : ''}`}
-      style={{ left: im.x, top: im.y, width: im.w, height: im.h }}
+      style={{ left: im.x, top: im.y, width: im.w, height: im.h, touchAction: readOnly ? undefined : 'none', opacity: fieldDrag.dragging?.payload.kind === 'image' && fieldDrag.dragging.payload.image.id === im.id ? 0.3 : 1 }}
     >
       <img src={im.src} alt="" draggable={false} className="pointer-events-none h-full w-full select-none object-contain" />
       {!readOnly && (
@@ -1973,6 +1966,7 @@ export default function SignContractEditor() {
             <X className="h-3 w-3" />
           </button>
           <span
+            data-resize
             onMouseDown={(e) => onImgResizeMouseDown(e, im)}
             className="absolute bottom-0 right-0 h-3 w-3 cursor-nwse-resize rounded-tl-md bg-[#CEFF8F]"
             title={lang === 'fr' ? 'Redimensionner' : 'Resize'}
@@ -1982,22 +1976,42 @@ export default function SignContractEditor() {
     </div>
   );
 
-  const ghostFor = (page: number) =>
-    dropGhost && dropGhost.page === page ? (
-      dropGhost.mode === 'inline' ? (
-        <div
-          className="pointer-events-none absolute z-30 w-0.5 bg-[#CEFF8F]"
-          style={{ left: dropGhost.x, top: dropGhost.y, height: dropGhost.h, boxShadow: '0 0 8px #CEFF8F' }}
-        />
-      ) : (
-        <div
-          className="pointer-events-none absolute z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-full border border-dashed border-[#CEFF8F] bg-[#CEFF8F]/20 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#191E1E]"
-          style={{ left: dropGhost.x, top: dropGhost.y }}
-        >
-          <Move className="h-3 w-3" /> {lang === 'fr' ? 'Déposer ici' : 'Drop here'}
+  // Repère d'insertion dans le texte pendant un glisser
+  const inlineCaret = dropGhost && (
+    <div
+      className="pointer-events-none absolute z-30 w-0.5 bg-[#6fae1f]"
+      style={{ left: dropGhost.x, top: dropGhost.y, height: dropGhost.h, boxShadow: '0 0 8px #CEFF8F' }}
+    />
+  );
+
+  // Élément en cours de glisser : suit le pointeur au-dessus de tout, à sa taille réelle
+  const renderDragGhost = () => {
+    const d = fieldDrag.dragging;
+    if (!d) return null;
+    const base: React.CSSProperties = { width: d.w, height: d.h, transform: `translate(${d.x - d.dx}px, ${d.y - d.dy}px)` };
+    if (d.payload.kind === 'image') {
+      return (
+        <div ref={fieldDrag.ghostRef} data-drag-ghost className="pointer-events-none fixed left-0 top-0 z-[70] opacity-80" style={base}>
+          <img src={d.payload.image.src} alt="" className="h-full w-full object-contain" />
         </div>
-      )
-    ) : null;
+      );
+    }
+    const f = d.payload.kind === 'field' ? d.payload.field : null;
+    const type = d.payload.kind === 'new' ? d.payload.type : d.payload.field.type;
+    const Icon = FIELD_META[type]?.Icon ?? Type;
+    const color = f ? fieldColor(f.role, f.signerIndex) : fieldColor(placeFor, placeSignerIndex);
+    return (
+      <div
+        ref={fieldDrag.ghostRef}
+        data-drag-ghost
+        className="pointer-events-none fixed left-0 top-0 z-[70] flex items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed bg-[#191E1E] px-1 font-bold uppercase tracking-wider shadow-2xl"
+        style={{ ...base, borderColor: color, color, opacity: dropGhost ? 0.35 : 0.9 }}
+      >
+        <Icon style={{ width: Math.max(10, Math.min(d.h * 0.4, 24)), height: Math.max(10, Math.min(d.h * 0.4, 24)) }} className="shrink-0" />
+        <span className="truncate" style={{ fontSize: Math.max(9, Math.min(d.h * 0.42, 30)) }}>{f?.label?.trim() || labelOf(type)}</span>
+      </div>
+    );
+  };
 
   // Rendu des pages PDF (édition ou lecture seule)
   const renderPdfPages = (readOnly: boolean) => (
@@ -2012,9 +2026,8 @@ export default function SignContractEditor() {
             }}
             className="relative bg-white shadow-2xl"
             style={{ width: pg.width, height: pg.height }}
-            onDragOver={readOnly ? undefined : (e) => handleSurfaceDragOver(e, pageNum)}
-            onDragLeave={readOnly ? undefined : (e) => handleSurfaceDragLeave(e, pageNum)}
-            onDrop={readOnly ? undefined : (e) => handleSurfaceDrop(e, pageNum)}
+            onDragOver={readOnly ? undefined : blockNativeDrop}
+            onDrop={readOnly ? undefined : blockNativeDrop}
           >
             <img src={pg.dataUrl} width={pg.width} height={pg.height} draggable={false} alt={`Page ${pageNum}`} />
             <span className="absolute -top-5 left-0 text-[10px] uppercase tracking-widest text-[#A1A9A9]">
@@ -2022,7 +2035,6 @@ export default function SignContractEditor() {
             </span>
             {images.filter((im) => im.page === pageNum).map((im) => renderImage(im, readOnly))}
             {fields.filter((f) => f.page === pageNum).map((f) => renderField(f, readOnly))}
-            {!readOnly && ghostFor(pageNum)}
           </div>
         );
       })}
@@ -2055,6 +2067,7 @@ export default function SignContractEditor() {
         ${THEME_CSS}
       `}</style>
 
+      {renderDragGhost()}
       <input ref={fileInputRef} type="file" accept="application/pdf" className="hidden" onChange={onFileChange} />
       <input ref={imageInputRef} type="file" accept="image/*" className="hidden" onChange={onImageFile} />
 
@@ -2475,8 +2488,8 @@ export default function SignContractEditor() {
           </div>
 
           {/* Corps : feuille / pdf + panneau champs */}
-          <div className="mx-auto flex w-full max-w-6xl flex-1 min-h-0 flex-col gap-6 overflow-y-auto px-4 md:flex-row md:overflow-visible md:px-6">
-            <div className="min-w-0 flex-1 py-6 md:overflow-y-auto md:py-8">
+          <div ref={bodyScrollRef} className="mx-auto flex w-full max-w-6xl flex-1 min-h-0 flex-col gap-6 overflow-y-auto px-4 md:flex-row md:overflow-visible md:px-6">
+            <div ref={docScrollRef} className="min-w-0 flex-1 py-6 md:overflow-y-auto md:py-8">
               <div className="overflow-x-auto pb-2 pt-5">
                 {sourceType === 'pdf' ? (
                   pdfPages.length > 0 ? (
@@ -2491,9 +2504,8 @@ export default function SignContractEditor() {
                     ref={textPageRef}
                     className="pg-stack"
                     style={{ minHeight: pageCount * (PG_H + PG_GAP) - PG_GAP }}
-                    onDragOver={(e) => handleSurfaceDragOver(e, 1)}
-                    onDragLeave={(e) => handleSurfaceDragLeave(e, 1)}
-                    onDrop={(e) => handleSurfaceDrop(e, 1)}
+                    onDragOver={blockNativeDrop}
+                    onDrop={blockNativeDrop}
                   >
                     {Array.from({ length: pageCount }).map((_, k) => (
                       <div key={`sheet-${k}`} className="pg-sheet" style={{ top: k * (PG_H + PG_GAP), height: PG_H }}>
@@ -2531,7 +2543,7 @@ export default function SignContractEditor() {
                     />
                     {images.filter((im) => im.page === 1).map((im) => renderImage(im, false))}
                     {fields.filter((f) => f.page === 1).map((f) => renderField(f, false))}
-                    {ghostFor(1)}
+                    {inlineCaret}
                   </div>
                 )}
               </div>
@@ -2541,12 +2553,12 @@ export default function SignContractEditor() {
                 {lang === 'fr'
                   ? `${fieldCount} champ${fieldCount > 1 ? 's' : ''} signataire`
                   : `${fieldCount} signer field${fieldCount > 1 ? 's' : ''}`}
-                {sourceType === 'pdf' && (lang === 'fr' ? ' · champs en glisser-déposer uniquement' : ' · drag-and-drop fields only')}
+                {sourceType === 'pdf' && (lang === 'fr' ? ' · glissez vos champs sur la page voulue' : ' · drag your fields onto any page')}
               </p>
             </div>
 
             {/* Panneau champs */}
-            <aside className="pb-8 md:w-72 md:shrink-0 md:overflow-y-auto md:py-8">
+            <aside ref={fieldsPanelRef} className="pb-8 md:w-72 md:shrink-0 md:overflow-y-auto md:py-8">
               <div className="rounded border border-[#3A4242] bg-[#222828] p-4 sm:p-5">
                 {/* Nombre de signataires + ordre de signature */}
                 <div className="mb-4">
@@ -2701,10 +2713,12 @@ export default function SignContractEditor() {
                   {FIELD_TYPES.map((f) => (
                     <button
                       key={f.type}
-                      draggable
-                      onDragStart={(e) => handleFieldDragStart(e, f.type)}
+                      onMouseDown={keepFocus}
+                      onPointerDown={(e) => startPanelDrag(e, f.type)}
+                      onContextMenu={(e) => e.preventDefault()}
+                      style={{ WebkitTouchCallout: 'none' }}
                       onClick={() => onPanelClick(f.type)}
-                      className="group flex cursor-grab flex-col items-start gap-2 rounded border border-[#3A4242] bg-[#191E1E] p-3 text-left transition-colors hover:border-[#CEFF8F] hover:bg-[#CEFF8F]/5 active:cursor-grabbing"
+                      className="group flex cursor-grab select-none flex-col items-start gap-2 rounded border border-[#3A4242] bg-[#191E1E] p-3 text-left transition-colors hover:border-[#CEFF8F] hover:bg-[#CEFF8F]/5 active:cursor-grabbing"
                     >
                       <div className="flex w-full items-center justify-between">
                         <f.icon className="h-4 w-4" style={{ color: fieldColor(placeFor, placeSignerIndex) }} />

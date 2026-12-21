@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { FileText, FileUp, Loader2, X } from 'lucide-react';
 import { createContract, updateContract } from '../lib/signContracts';
@@ -30,6 +30,7 @@ export default function SignNewContract() {
   const contactId = searchParams.get('contact'); // contact à pré-assigner (depuis la fiche contact)
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const pdfInputRef = useRef<HTMLInputElement>(null);
 
   const create = async (init: { title: string; content_html: string; theme: ThemeId }) => {
@@ -51,7 +52,12 @@ export default function SignNewContract() {
 
   const importPdf = async (file: File) => {
     if (busy) return;
-    if (!file || file.type !== 'application/pdf') return;
+    // Le type MIME est parfois vide selon l'origine du fichier : on accepte aussi l'extension.
+    if (file.type !== 'application/pdf' && !/\.pdf$/i.test(file.name)) {
+      setError(lang === 'fr' ? 'Seuls les fichiers PDF sont acceptés. Enregistrez votre contrat en PDF, puis redéposez-le ici.' : 'Only PDF files are accepted. Save your contract as a PDF, then drop it here again.');
+      return;
+    }
+    setError(null);
     setBusy(true);
     try {
       const dataUrl = await fileToDataUrl(file);
@@ -60,6 +66,7 @@ export default function SignNewContract() {
       navigate(`/sign/app/contrat/${id}`);
     } catch (err) {
       console.error('[sign] import PDF', err);
+      setError(lang === 'fr' ? "L'import du PDF a échoué. Réessayez." : 'The PDF import failed. Please try again.');
       setBusy(false);
     }
   };
@@ -68,12 +75,39 @@ export default function SignNewContract() {
     e.target.value = '';
     if (file) importPdf(file);
   };
-  const onDropPdf = (e: React.DragEvent) => {
-    e.preventDefault();
-    setDragging(false);
-    const file = e.dataTransfer.files?.[0];
-    if (file) importPdf(file); // importPdf ignore les fichiers non-PDF
-  };
+
+  // Dépôt accepté sur TOUTE la page (sinon, à côté du cadre, le navigateur ouvre le PDF à la place de l'app).
+  const importRef = useRef(importPdf);
+  useEffect(() => {
+    importRef.current = importPdf;
+  });
+  useEffect(() => {
+    const hasFiles = (e: DragEvent) => !!e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files');
+    const onOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = 'copy';
+      setDragging(true);
+    };
+    const onLeave = (e: DragEvent) => {
+      if (!e.relatedTarget) setDragging(false); // sortie de la fenêtre
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      setDragging(false);
+      const file = e.dataTransfer!.files[0];
+      if (file) importRef.current(file);
+    };
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
 
   return (
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-10 md:px-10">
@@ -88,6 +122,18 @@ export default function SignNewContract() {
           <X className="h-5 w-5" />
         </button>
       </div>
+
+      {dragging && !busy && (
+        <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-[#191E1E]/85 p-6">
+          <div className="flex flex-col items-center gap-3 rounded border-2 border-dashed border-[#CEFF8F] bg-[#222828] px-12 py-10 text-center">
+            <FileUp className="h-8 w-8 text-[#CEFF8F]" />
+            <div className="font-semibold text-white">{lang === 'fr' ? 'Déposez votre contrat PDF' : 'Drop your PDF contract'}</div>
+          </div>
+        </div>
+      )}
+      {error && (
+        <div role="alert" className="mb-4 rounded border border-[#ef6b6b]/40 bg-[#ef6b6b]/10 px-4 py-3 text-sm text-[#ef6b6b]">{error}</div>
+      )}
 
       {/* Partie haute : blanche / importer */}
       <div className="grid gap-4 sm:grid-cols-2">
@@ -107,10 +153,6 @@ export default function SignNewContract() {
         <input ref={pdfInputRef} type="file" accept="application/pdf" className="hidden" onChange={onPdfFile} />
         <button
           onClick={() => pdfInputRef.current?.click()}
-          onDragOver={(e) => { e.preventDefault(); if (!busy) setDragging(true); }}
-          onDragEnter={(e) => { e.preventDefault(); if (!busy) setDragging(true); }}
-          onDragLeave={(e) => { e.preventDefault(); setDragging(false); }}
-          onDrop={onDropPdf}
           disabled={busy}
           className={`group flex items-center gap-4 rounded-xl border bg-[#222828] p-5 text-left transition-colors disabled:opacity-60 ${dragging ? 'border-[#CEFF8F] bg-[#CEFF8F]/5 ring-2 ring-[#CEFF8F]/40' : 'border-[#3A4242] hover:border-[#CEFF8F]'}`}
         >
@@ -122,7 +164,7 @@ export default function SignNewContract() {
             <div className="text-xs text-[#A1A9A9]">
               {dragging
                 ? (lang === 'fr' ? 'Déposez le PDF ici' : 'Drop the PDF here')
-                : (lang === 'fr' ? 'Cliquez ou glissez-déposez un PDF' : 'Click or drag & drop a PDF')}
+                : (lang === 'fr' ? 'Cliquez, ou déposez un PDF n’importe où sur la page' : 'Click, or drop a PDF anywhere on the page')}
             </div>
           </div>
         </button>

@@ -122,7 +122,7 @@ Implémentation : `src/lib/signSubscription.ts` (`createSignSetupIntent`, `regis
 
 ### Deux sources de document
 - **Texte** (`source_type='text'`) : feuille A4 éditable (mise en forme riche, pagination automatique) → `content_html`. Thèmes via `src/lib/signThemes.ts` (`.sign-doc` + `THEME_CSS`).
-- **PDF importé** (`source_type='pdf'`) : `pdf_data` (data URL base64), rendu par `pdfjs-dist` ; on pose les champs en glisser-déposer.
+- **PDF importé** (`source_type='pdf'`) : `pdf_data` (data URL base64), rendu par `pdfjs-dist` ; on glisse les champs sur n’importe quelle page (défilement auto, déplacement d’une page à l’autre — `src/lib/signDrag.ts`). Import par clic ou dépôt n’importe où sur la page « Nouveau contrat ».
 
 ### Champs
 - **Inline** : puces `<span class="sign-field">` dans le texte ; valeurs dans `inline_values` (globales) ou par signataire.
