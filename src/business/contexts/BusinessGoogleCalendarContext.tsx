@@ -88,7 +88,9 @@ export function BusinessGoogleCalendarProvider({ children }: { children: ReactNo
             timeMax: timeMax.toISOString(),
             singleEvents: true,
             orderBy: 'startTime',
-            maxResults: 200,
+            // Les événements sont triés par date : un plafond trop bas fait disparaître les plus lointains.
+            maxResults: 2500,
+            fields: 'items(id,summary,start,end,description,location,hangoutLink)',
           },
           headers: { Authorization: `Bearer ${token}` },
         }

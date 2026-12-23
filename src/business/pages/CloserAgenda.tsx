@@ -274,7 +274,8 @@ export function CloserAgenda() {
   )
   const [currentTime, setCurrentTime] = useState(new Date())
 
-  const [appointments, setAppointments] = useState<Appointment[]>([])
+  // Tous les RDV du compte, chargés une seule fois ; le filtre par membre se fait à l'affichage.
+  const [allAppointments, setAllAppointments] = useState<Appointment[]>([])
   const [reminders, setReminders] = useState<Reminder[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedEvent, setSelectedEvent] = useState<CalendarEvent | null>(null)
@@ -407,7 +408,7 @@ export function CloserAgenda() {
 
   // Fetch data
   const fetchAppointments = useCallback(async () => {
-    if (!effectiveUserId) { setLoading(false); return }
+    if (!effectiveUserId) return
     try {
       const res = await fetch(`${API_URL}?action=appointments-list&user_id=${effectiveUserId}`)
       const data = await res.json()
@@ -416,22 +417,15 @@ export function CloserAgenda() {
         const pastIds: string[] = []
         const allAppts = (data.appointments as Appointment[]).map(a => {
           if (a.status === 'pending' || a.status === 'confirmed') {
-            let apptDate = a.date
-            let apptTime = a.time ? a.time.slice(0, 5) : '00:00'
-            if (a.datetime_utc) {
-              const local = fromUTC(a.datetime_utc, userTimezone)
-              apptDate = local.date
-              apptTime = local.time
-            }
-            const start = new Date(`${apptDate}T${apptTime}:00`)
-            const end = new Date(start.getTime() + (a.duration || 30) * 60000)
-            if (end.getTime() < now) {
+            const start = a.datetime_utc ? new Date(a.datetime_utc) : new Date(`${a.date}T${a.time ? a.time.slice(0, 5) : '00:00'}:00`)
+            if (start.getTime() + (a.duration || 30) * 60000 < now) {
               pastIds.push(a.id)
               return { ...a, status: 'done' as const }
             }
           }
           return a
         })
+        setAllAppointments(allAppts)
         // Auto-mark past appointments as done in background
         for (const id of pastIds) {
           fetch(`${API_URL}?action=appointments-update`, {
@@ -440,43 +434,48 @@ export function CloserAgenda() {
             body: JSON.stringify({ user_id: effectiveUserId, id, status: 'done' }),
           }).catch(() => {})
         }
-
-        if (isOwnerView) {
-          if (selectedMemberId === 'perso') {
-            setAppointments([])
-          } else if (selectedMemberId === 'all') {
-            setAppointments(allAppts)
-          } else {
-            setAppointments(allAppts.filter(a => a.assigned_to === selectedMemberId))
-          }
-        } else if (isSetterView) {
-          // Setter / Setter-Closer : uniquement les agendas des membres assignables en Closer (+ le sien)
-          const closerIds = new Set(
-            teamMembers
-              .filter(m => m.role === 'Closer' || (!!m.owner_assignable && (m.owner_assignable_roles || []).includes('Closer')))
-              .map(m => m.id)
-          )
-          // Un RDV non assigné (assigned_to = null) appartient par défaut à l'owner du compte.
-          const ownerIsVisibleCloser = !!effectiveUserId && closerIds.has(effectiveUserId)
-          if (selectedMemberId === 'perso') {
-            setAppointments(allAppts.filter(a => a.assigned_to === teamMember?.id))
-          } else if (selectedMemberId === 'all') {
-            setAppointments(allAppts.filter(a =>
-              (a.assigned_to != null && closerIds.has(a.assigned_to)) ||
-              (ownerIsVisibleCloser && a.assigned_to == null)
-            ))
-          } else {
-            const isOwnerOption = selectedMemberId === effectiveUserId
-            setAppointments(closerIds.has(selectedMemberId)
-              ? allAppts.filter(a => a.assigned_to === selectedMemberId || (isOwnerOption && a.assigned_to == null))
-              : [])
-          }
-        } else {
-          setAppointments(allAppts.filter(a => a.assigned_to === teamMember?.id))
-        }
       }
     } catch (err) { console.error('Error fetching appointments:', err) }
-  }, [effectiveUserId, teamMember?.id, isOwnerView, isSetterView, teamMembers, selectedMemberId, userTimezone])
+  }, [effectiveUserId])
+
+  // RDV visibles selon le rôle et le membre sélectionné — sans nouvel appel réseau.
+  const appointments = useMemo(() => {
+    if (isOwnerView) {
+      if (selectedMemberId === 'perso') return []
+      if (selectedMemberId === 'all') return allAppointments
+      return allAppointments.filter(a => a.assigned_to === selectedMemberId)
+    }
+    if (isSetterView && selectedMemberId !== 'perso') {
+      // Setter / Setter-Closer : uniquement les agendas des membres assignables en Closer (+ le sien)
+      const closerIds = new Set(
+        teamMembers
+          .filter(m => m.role === 'Closer' || (!!m.owner_assignable && (m.owner_assignable_roles || []).includes('Closer')))
+          .map(m => m.id)
+      )
+      // Un RDV non assigné (assigned_to = null) appartient par défaut à l'owner du compte.
+      if (selectedMemberId === 'all') {
+        const ownerIsVisibleCloser = !!effectiveUserId && closerIds.has(effectiveUserId)
+        return allAppointments.filter(a => a.assigned_to != null ? closerIds.has(a.assigned_to) : ownerIsVisibleCloser)
+      }
+      if (!closerIds.has(selectedMemberId)) return []
+      const isOwnerOption = selectedMemberId === effectiveUserId
+      return allAppointments.filter(a => a.assigned_to === selectedMemberId || (isOwnerOption && a.assigned_to == null))
+    }
+    return allAppointments.filter(a => a.assigned_to === teamMember?.id)
+  }, [allAppointments, isOwnerView, isSetterView, selectedMemberId, teamMembers, effectiveUserId, teamMember?.id])
+
+  // Conversion de fuseau (coûteuse) faite une fois par RDV, puis rangée par jour.
+  const appointmentsByDay = useMemo(() => {
+    const byDay = new Map<string, { a: Appointment; time: string }[]>()
+    for (const a of appointments) {
+      if (a.status === 'cancelled') continue
+      const local = a.datetime_utc ? fromUTC(a.datetime_utc, userTimezone) : { date: a.date, time: a.time ? a.time.slice(0, 5) : '' }
+      const list = byDay.get(local.date)
+      if (list) list.push({ a, time: local.time })
+      else byDay.set(local.date, [{ a, time: local.time }])
+    }
+    return byDay
+  }, [appointments, userTimezone])
 
   const fetchReminders = useCallback(async () => {
     if (!user?.id) return
@@ -590,26 +589,17 @@ export function CloserAgenda() {
       return syncedApptMs.some(ms => Math.abs(ms - t) < 120000)
     }
 
-    for (const a of appointments) {
-      let apptDate = a.date
-      let apptTime = a.time ? a.time.slice(0, 5) : ''
-      if (a.datetime_utc) {
-        const local = fromUTC(a.datetime_utc, userTimezone)
-        apptDate = local.date
-        apptTime = local.time
-      }
-      if (apptDate === key && a.status !== 'cancelled') {
-        events.push({
-          id: a.id,
-          title: a.prospect?.contact || (a.notes?.startsWith('Booking: ') ? a.notes.slice(9).split(' — ')[0] : null) || a.title || t.closer_agenda_appointment_default,
-          date: apptDate,
-          time: apptTime,
-          type: 'appointment',
-          color: 'bg-blue-100 text-blue-700',
-          status: a.status,
-          data: { ...a, _localDate: apptDate, _localTime: apptTime },
-        })
-      }
+    for (const { a, time: apptTime } of appointmentsByDay.get(key) || []) {
+      events.push({
+        id: a.id,
+        title: a.prospect?.contact || (a.notes?.startsWith('Booking: ') ? a.notes.slice(9).split(' — ')[0] : null) || a.title || t.closer_agenda_appointment_default,
+        date: key,
+        time: apptTime,
+        type: 'appointment',
+        color: 'bg-blue-100 text-blue-700',
+        status: a.status,
+        data: { ...a, _localDate: key, _localTime: apptTime },
+      })
     }
 
     for (const r of reminders) {
@@ -675,7 +665,7 @@ export function CloserAgenda() {
     }
 
     return events
-  }, [appointments, reminders, googleEvents, memberBusy, lang, isOwnerView, isSetterView, selectedMemberId, userTimezone])
+  }, [appointments, appointmentsByDay, reminders, googleEvents, memberBusy, lang, isOwnerView, isSetterView, selectedMemberId])
 
   const getAllDayGoogleEvents = useCallback((date: Date) => {
     return googleEvents.filter(e => {
@@ -1211,10 +1201,7 @@ export function CloserAgenda() {
 
   /* ─── MAIN RENDER ─────────────────────────────── */
 
-  if (loading) {
-    return <div className="flex items-center justify-center h-64"><Loader2 className="h-8 w-8 animate-spin text-stone-900 dark:text-white" /></div>
-  }
-
+  // Pas d'écran d'attente : l'agenda s'affiche tout de suite et se remplit (l'icône de synchro tourne).
   return (
     <div className="flex flex-col h-full gap-4 sm:gap-6">
       {/* Toolbar — téléphone/tablette : les deux groupes passent en `contents` et leurs
@@ -1318,7 +1305,7 @@ export function CloserAgenda() {
                 : 'bg-neutral-900 text-white hover:bg-neutral-800'
             )}
           >
-            <RefreshCw className={cn('h-4 w-4', gLoading && 'animate-spin')} />
+            <RefreshCw className={cn('h-4 w-4', (gLoading || loading) && 'animate-spin')} />
             <span className="hidden md:inline">{gLoading ? t.closer_agenda_loading : isConnected ? t.closer_agenda_google_connected : t.closer_agenda_google_sync}</span>
           </button>
         </div>

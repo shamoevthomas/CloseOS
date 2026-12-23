@@ -14,6 +14,8 @@ import { useBusinessAuth } from '../contexts/BusinessAuthContext'
 import { useBusinessLang } from '../i18n/BusinessLangContext'
 import { fromUTC, getTimezoneLabel } from '../../lib/timezone'
 import { useBusinessProspects } from '../contexts/BusinessProspectsContext'
+import { prospectsOfMember } from '../lib/memberProspects'
+import { getProspectCA } from '../lib/getProspectCA'
 import { type TempPeriod } from '../../lib/temporaryAvailability'
 import { InviteMemberModal } from '../components/InviteMemberModal'
 import { SeatUpgradeModal } from '../components/SeatUpgradeModal'
@@ -602,9 +604,9 @@ export function BusinessTeam() {
 
                 <div className={cn('space-y-3', MOBILE_ROWS)}>
                   {roleMembers.map((member) => {
-                    const memberProspects = prospects.filter(p => p.assigned_to === member.id)
+                    const memberProspects = prospectsOfMember(prospects, member.id)
                     const memberWon = memberProspects.filter(p => p.stage === 'won')
-                    const memberCA = memberWon.reduce((s: number, p: any) => s + (p.value || 0), 0)
+                    const memberCA = memberWon.reduce((s: number, p: any) => s + getProspectCA(p, {}), 0)
                     const memberSlotsCount = slots.filter(s => s.team_member_id === member.id).length
                     const memberAbsCount = absences.filter(a => a.team_member_id === member.id).length
 
@@ -954,11 +956,11 @@ function IndividualView({
   const roleChanged = editRole !== member.role || (editRole === 'Setter-Closer' && editSetterScope !== (member.setter_scope || 'all'))
   const memberTz = member.timezone || 'Europe/Paris'
 
-  const memberProspects = useMemo(() => prospects.filter(p => p.assigned_to === member.id), [prospects, member.id])
+  const memberProspects = useMemo(() => prospectsOfMember(prospects, member.id), [prospects, member.id])
   const won = memberProspects.filter(p => p.stage === 'won')
   const lost = memberProspects.filter(p => p.stage === 'lost')
   const noshow = memberProspects.filter(p => p.stage === 'noshow')
-  const revenue = won.reduce((s: number, p: any) => s + (p.value || 0), 0)
+  const revenue = won.reduce((s: number, p: any) => s + getProspectCA(p, {}), 0)
   const decided = won.length + lost.length + noshow.length
   const convRate = decided > 0 ? (won.length / decided) * 100 : 0
   const noshowEligible = memberProspects.filter((p: any) => !['prospect', 'contacted', 'unqualified', 'noanswer'].includes(p.stage))
