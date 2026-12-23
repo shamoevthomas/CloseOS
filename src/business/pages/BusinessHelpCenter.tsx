@@ -357,8 +357,8 @@ function buildCategories(fr: boolean, hasAcquisition: boolean, _isSolo: boolean)
       articles: [
         { id: 'acq-camp', title: fr ? 'Créer une campagne + page de capture' : 'Create a campaign + capture page', keywords: 'campagne acquisition page capture vidéo champs redirection',
           body: [fr ? '« Campagnes » : créez une campagne (mode « avec RDV » ou « inscription seule ») et sa page de capture (titre, vidéo, champs personnalisés, redirection).' : 'Campaigns: create a campaign and its capture page.'] },
-        { id: 'acq-embed', title: fr ? 'Intégrer sur votre site (embed / popup)' : 'Embed on your website', keywords: 'embed iframe popup code site',
-          body: [fr ? 'Générez le code embed (iframe ou popup bloquant) et collez-le sur votre site. Les leads capturés arrivent directement dans votre CRM.' : 'Generate embed code (iframe or blocking popup) for your site.'] },
+        { id: 'acq-embed', title: fr ? 'Intégrer sur votre site (embed / popup / bulle)' : 'Embed on your website', keywords: 'embed iframe popup bulle bubble chatbot code site',
+          body: [fr ? 'Générez le code embed (iframe, popup bloquant ou bulle en bas à droite) et collez-le sur votre site. Les leads capturés arrivent directement dans votre CRM.' : 'Generate embed code (iframe, blocking popup or bottom-right bubble) for your site.'] },
         { id: 'acq-kpi', title: fr ? 'Suivre les KPIs & le tracking UTM' : 'Track KPIs & UTM', keywords: 'tracking utm kpi vues leads conversion source globe',
           body: [fr ? 'Page « Acquisition » : suivez vues, leads et taux de conversion par campagne, avec camembert des campagnes les plus converties et CA par campagne. Des liens de tracking UTM et un globe des visiteurs sont disponibles.' : 'Acquisition page: views, leads, conversion per campaign + UTM tracking links.'] },
       ],

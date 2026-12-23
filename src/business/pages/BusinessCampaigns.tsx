@@ -6,7 +6,7 @@ import {
   ToggleLeft, ToggleRight, Link, Users, ChevronDown, Video,
   CalendarCheck, UserPlus, Monitor, Layers, MessageSquare, Clock, Copy, Eye,
   Paintbrush, Type, Palette, ArrowRightCircle, Shuffle, UserCheck, UsersRound, ExternalLink,
-  ChevronUp, AlertTriangle, ClipboardList, CreditCard, Info, Minus
+  ChevronUp, AlertTriangle, ClipboardList, CreditCard, Info, Minus, MessageCircle
 } from 'lucide-react'
 import { BusinessStripeConnectModal } from '../components/BusinessStripeConnectModal'
 import { RichTextEditor } from '../components/RichTextEditor'
@@ -15,6 +15,7 @@ import { CampaignConfirmationEditor } from '../components/CampaignConfirmationEd
 import { type ConfirmationPageConfig, defaultConfirmationPage, normalizeConfirmationPage } from '../../lib/confirmationPage'
 import type { ConditionalRule } from '../../lib/questionnaireConditions'
 import toast from 'react-hot-toast'
+import { buildBubbleCode, BUBBLE_TEXT_MAX } from '../lib/captureBubble'
 import { type SourceEntry, MAX_SOURCES, normalizeSources, withSourceParam } from '../../lib/campaignSources'
 
 interface CustomField {
@@ -537,7 +538,7 @@ export function BusinessCampaigns() {
 
   // Embed code modal
   const [embedModalCampaign, setEmbedModalCampaign] = useState<Campaign | null>(null)
-  const [embedModalFormat, setEmbedModalFormat] = useState<'page' | 'iframe' | 'popup'>('page')
+  const [embedModalFormat, setEmbedModalFormat] = useState<'page' | 'iframe' | 'popup' | 'bubble'>('page')
   const [embedTab, setEmbedTab] = useState<'code' | 'style'>('code')
   // Source dont on affiche le lien / le code (null = source principale)
   const [embedSourceKey, setEmbedSourceKey] = useState<string | null>(null)
@@ -548,6 +549,7 @@ export function BusinessCampaigns() {
   const [styleBgColor, setStyleBgColor] = useState('#ffffff')
   const [styleTextColor, setStyleTextColor] = useState('#0f172a')
   const [styleRadius, setStyleRadius] = useState(12)
+  const [bubbleText, setBubbleText] = useState('')
   const [styleLayout, setStyleLayout] = useState<'vertical' | 'horizontal'>('vertical')
   const [embedLayout] = useState<'vertical' | 'horizontal'>('horizontal')
 
@@ -561,7 +563,7 @@ export function BusinessCampaigns() {
     { label: 'Playfair Display', value: 'Playfair Display, serif' },
   ]
 
-  const openEmbedModal = (campaign: Campaign, format: 'page' | 'iframe' | 'popup') => {
+  const openEmbedModal = (campaign: Campaign, format: 'page' | 'iframe' | 'popup' | 'bubble') => {
     setEmbedModalCampaign(campaign)
     setEmbedModalFormat(format)
     setEmbedTab('code')
@@ -571,6 +573,7 @@ export function BusinessCampaigns() {
     setStyleBgColor('#ffffff')
     setStyleTextColor('#0f172a')
     setStyleRadius(12)
+    setBubbleText(campaign.capture_type === 'without_rdv' ? t.campaigns_bubble_default_signup : t.campaigns_bubble_default_booking)
     setStyleLayout('vertical')
   }
 
@@ -642,6 +645,20 @@ window.addEventListener('message',function(e){
 })();
 </script>`
   }, [embedModalCampaign, embedSourceKey, stylePrimaryColor, styleBgColor, styleTextColor, styleRadius, styleFont, embedLayout])
+
+  const getBubbleCode = useMemo(() => {
+    if (!embedModalCampaign) return ''
+    return buildBubbleCode({
+      // Panneau étroit : disposition verticale
+      url: getStyledIframeUrl(embedModalCampaign.slug).replace('layout=horizontal', 'layout=vertical'),
+      color: stylePrimaryColor, background: styleBgColor, radius: styleRadius, text: bubbleText,
+      openLabel: t.campaigns_bubble_open, closeLabel: t.common_close,
+    })
+  }, [embedModalCampaign, embedSourceKey, stylePrimaryColor, styleBgColor, styleTextColor, styleRadius, styleFont, bubbleText, t])
+
+  // Code du format affiché dans la fenêtre (iframe, popup ou bulle)
+  const currentEmbedCode = embedModalFormat === 'bubble' ? getBubbleCode : embedModalFormat === 'popup' ? getPopupCode : getIframeCode
+  const currentEmbedName = embedModalFormat === 'bubble' ? t.campaigns_bubble : embedModalFormat
 
   const copyToClipboard = (text: string, label: string) => {
     navigator.clipboard.writeText(text); toast.success(`${label} ${t.campaigns_copied}`)
@@ -757,6 +774,7 @@ window.addEventListener('message',function(e){
                 <button onClick={() => openEmbedModal(campaign, 'page')} className="flex-1 bg-[#000000] text-white py-3 rounded-xl font-['Manrope'] font-bold text-xs hover:bg-[#1b1c1b] active:scale-[0.98] transition-all">Page</button>
                 <button onClick={() => openEmbedModal(campaign, 'iframe')} className="flex-1 bg-[#f5f3f2] dark:bg-neutral-800 text-[#1b1c1b] dark:text-white py-3 rounded-xl font-['Manrope'] font-bold text-xs hover:bg-[#eae8e7] dark:hover:bg-neutral-700 active:scale-[0.98] transition-all">Iframe</button>
                 <button onClick={() => openEmbedModal(campaign, 'popup')} className="flex-1 bg-[#006c49]/10 text-[#006c49] py-3 rounded-xl font-['Manrope'] font-bold text-xs hover:bg-[#006c49]/20 active:scale-[0.98] transition-all" style={{ border: '1px solid rgba(0,108,73,0.2)' }}>Popup</button>
+                <button onClick={() => openEmbedModal(campaign, 'bubble')} className="flex-1 bg-[#006c49]/10 text-[#006c49] py-3 rounded-xl font-['Manrope'] font-bold text-xs hover:bg-[#006c49]/20 active:scale-[0.98] transition-all" style={{ border: '1px solid rgba(0,108,73,0.2)' }}>{t.campaigns_bubble}</button>
                 <button onClick={() => openEdit(campaign)} className="p-3 text-[#444748] dark:text-neutral-400 hover:text-[#1b1c1b] dark:hover:text-white hover:bg-[#f5f3f2] dark:hover:bg-neutral-800 rounded-xl transition-colors" title={t.campaigns_edit}>
                   <Pencil className="h-4 w-4" />
                 </button>
@@ -2164,10 +2182,10 @@ window.addEventListener('message',function(e){
                   <p className="text-xs text-[#444748] dark:text-neutral-400 mt-0.5">{embedModalFormat === 'page' ? t.campaigns_embed_page_desc : t.campaigns_embed_integrate_desc}</p>
                 </div>
                 {/* Format toggle — contrôle segmenté pleine largeur sur mobile */}
-                <div className="grid grid-cols-3 sm:flex rounded-full bg-[#f5f3f2] dark:bg-neutral-800 p-1 sm:ml-4 shrink-0">
+                <div className="grid grid-cols-4 sm:flex rounded-full bg-[#f5f3f2] dark:bg-neutral-800 p-1 sm:ml-4 shrink-0">
                   <button
                     onClick={() => setEmbedModalFormat('page')}
-                    className={`flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-full transition-all ${
+                    className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-4 py-2 text-xs font-bold rounded-full transition-all ${
                       embedModalFormat === 'page' ? 'bg-[#1b1c1b] text-white shadow-lg' : 'text-[#444748] dark:text-neutral-400 hover:text-[#1b1c1b] dark:hover:text-white'
                     }`}
                   >
@@ -2175,7 +2193,7 @@ window.addEventListener('message',function(e){
                   </button>
                   <button
                     onClick={() => setEmbedModalFormat('iframe')}
-                    className={`flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-full transition-all ${
+                    className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-4 py-2 text-xs font-bold rounded-full transition-all ${
                       embedModalFormat === 'iframe' ? 'bg-[#1b1c1b] text-white shadow-lg' : 'text-[#444748] dark:text-neutral-400 hover:text-[#1b1c1b] dark:hover:text-white'
                     }`}
                   >
@@ -2183,11 +2201,19 @@ window.addEventListener('message',function(e){
                   </button>
                   <button
                     onClick={() => setEmbedModalFormat('popup')}
-                    className={`flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold rounded-full transition-all ${
+                    className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-4 py-2 text-xs font-bold rounded-full transition-all ${
                       embedModalFormat === 'popup' ? 'bg-[#1b1c1b] text-white shadow-lg' : 'text-[#444748] dark:text-neutral-400 hover:text-[#1b1c1b] dark:hover:text-white'
                     }`}
                   >
                     <MessageSquare className="h-3.5 w-3.5" /> Popup
+                  </button>
+                  <button
+                    onClick={() => setEmbedModalFormat('bubble')}
+                    className={`flex items-center justify-center gap-1 sm:gap-1.5 px-2 sm:px-4 py-2 text-xs font-bold rounded-full transition-all ${
+                      embedModalFormat === 'bubble' ? 'bg-[#1b1c1b] text-white shadow-lg' : 'text-[#444748] dark:text-neutral-400 hover:text-[#1b1c1b] dark:hover:text-white'
+                    }`}
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" /> {t.campaigns_bubble}
                   </button>
                 </div>
               </div>
@@ -2431,10 +2457,9 @@ window.addEventListener('message',function(e){
                     ) : (
                       <ol className="text-xs text-[#444748] dark:text-neutral-400 space-y-2.5">
                         {[
-                          t.campaigns_iframe_step1,
-                          t.campaigns_iframe_step2,
-                          t.campaigns_iframe_step3,
-                          t.campaigns_iframe_step4,
+                          ...(embedModalFormat === 'bubble'
+                            ? [t.campaigns_bubble_step1, t.campaigns_bubble_step2, t.campaigns_bubble_step3, t.campaigns_bubble_step4]
+                            : [t.campaigns_iframe_step1, t.campaigns_iframe_step2, t.campaigns_iframe_step3, t.campaigns_iframe_step4]),
                         ].map((step, i) => (
                           <li key={i} className="flex items-start gap-3">
                             <span className="w-6 h-6 rounded-full bg-[#1b1c1b] text-white text-[10px] font-bold flex items-center justify-center flex-shrink-0 mt-0.5">{i + 1}</span>
@@ -2450,14 +2475,14 @@ window.addEventListener('message',function(e){
                     <div className="flex items-center justify-between gap-3 sm:gap-0 mb-3">
                       <label className="min-w-0 text-[10px] font-bold uppercase tracking-widest text-[#444748]/60 dark:text-neutral-500">{t.campaigns_code_to_embed}</label>
                       <button
-                        onClick={() => copyToClipboard(embedModalFormat === 'popup' ? getPopupCode : getIframeCode, `Code ${embedModalFormat}`)}
+                        onClick={() => copyToClipboard(currentEmbedCode, `Code ${currentEmbedName}`)}
                         className="shrink-0 flex items-center gap-1.5 rounded-full bg-[#1b1c1b] px-4 py-2 text-xs font-bold text-white hover:scale-105 active:scale-95 transition-all"
                       >
                         <Copy className="h-3.5 w-3.5" /> {t.campaigns_copy_code}
                       </button>
                     </div>
                     <pre className="rounded-2xl bg-[#1b1c1b] p-4 sm:p-5 text-[11px] sm:text-xs text-[#006c49] overflow-x-auto max-h-[250px] overflow-y-auto whitespace-pre-wrap break-all font-mono">
-                      {embedModalFormat === 'popup' ? getPopupCode : getIframeCode}
+                      {currentEmbedCode}
                     </pre>
                   </div>
 
@@ -2480,6 +2505,22 @@ window.addEventListener('message',function(e){
                     <h4 className="text-sm font-extrabold text-[#1b1c1b] dark:text-white flex items-center gap-2" style={{ fontFamily: 'Manrope, sans-serif' }}>
                       <Palette className="h-4 w-4 text-[#006c49]" /> {t.campaigns_style}
                     </h4>
+
+                    {/* Texte à côté de la bulle */}
+                    {embedModalFormat === 'bubble' && (
+                      <div>
+                        <label htmlFor="bubble-text" className="text-[10px] font-bold uppercase tracking-widest text-[#444748]/60 dark:text-neutral-500 mb-2 block">{t.campaigns_bubble_text}</label>
+                        <input
+                          id="bubble-text"
+                          type="text"
+                          value={bubbleText}
+                          maxLength={BUBBLE_TEXT_MAX}
+                          onChange={(e) => setBubbleText(e.target.value)}
+                          className="w-full rounded-full bg-[#f5f3f2] dark:bg-neutral-800 px-4 py-2.5 text-xs text-[#1b1c1b] dark:text-white font-medium focus:ring-1 focus:ring-[#006c49] focus:outline-none"
+                        />
+                        <p className="text-[11px] text-[#444748]/60 dark:text-neutral-500 mt-1.5">{t.campaigns_bubble_text_hint}</p>
+                      </div>
+                    )}
 
                     {/* Font */}
                     <div>
@@ -2570,7 +2611,7 @@ window.addEventListener('message',function(e){
 
                     {/* Copy button */}
                     <button
-                      onClick={() => copyToClipboard(embedModalFormat === 'popup' ? getPopupCode : getIframeCode, `Code ${embedModalFormat}`)}
+                      onClick={() => copyToClipboard(currentEmbedCode, `Code ${currentEmbedName}`)}
                       className="w-full flex items-center justify-center gap-2 rounded-full bg-[#1b1c1b] px-4 py-3 text-sm font-bold text-white hover:scale-[1.02] active:scale-95 transition-all"
                     >
                       <Copy className="h-4 w-4" /> {t.campaigns_copy_code}
@@ -2583,11 +2624,21 @@ window.addEventListener('message',function(e){
                       <Eye className="h-3.5 w-3.5" /> {t.campaigns_live_preview}
                     </p>
                     <div className="flex-1 rounded-2xl overflow-hidden shadow-[0_20px_40px_rgba(27,28,27,0.04)] bg-white">
-                      <iframe
-                        src={getStyledIframeUrl(embedModalCampaign.slug)}
-                        className="w-full h-full min-h-[450px]"
-                        style={{ border: 'none' }}
-                      />
+                      {embedModalFormat === 'bubble' ? (
+                        // Le vrai code, exécuté dans une page vide : l'aperçu se teste comme sur le site
+                        <iframe
+                          title={t.campaigns_live_preview}
+                          srcDoc={`<!doctype html><meta name="viewport" content="width=device-width"><body style="margin:0">${getBubbleCode}</body>`}
+                          className="w-full h-full min-h-[450px]"
+                          style={{ border: 'none' }}
+                        />
+                      ) : (
+                        <iframe
+                          src={getStyledIframeUrl(embedModalCampaign.slug)}
+                          className="w-full h-full min-h-[450px]"
+                          style={{ border: 'none' }}
+                        />
+                      )}
                     </div>
                   </div>
                 </div>

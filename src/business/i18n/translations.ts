@@ -673,6 +673,16 @@ export interface BusinessTranslations {
   campaigns_iframe_step2: string;
   campaigns_iframe_step3: string;
   campaigns_iframe_step4: string;
+  campaigns_bubble: string;
+  campaigns_bubble_open: string;
+  campaigns_bubble_text: string;
+  campaigns_bubble_text_hint: string;
+  campaigns_bubble_default_booking: string;
+  campaigns_bubble_default_signup: string;
+  campaigns_bubble_step1: string;
+  campaigns_bubble_step2: string;
+  campaigns_bubble_step3: string;
+  campaigns_bubble_step4: string;
   campaigns_code_to_embed: string;
   campaigns_copy_code: string;
   campaigns_copy_full_page_link: string;
@@ -3219,6 +3229,16 @@ export const fr: BusinessTranslations = {
   campaigns_iframe_step2: "Collez-le dans le HTML de votre page, a l'endroit ou vous souhaitez afficher le formulaire",
   campaigns_iframe_step3: 'Ajustez la hauteur (height) si necessaire',
   campaigns_iframe_step4: "Le formulaire s'adapte automatiquement a la largeur du conteneur",
+  campaigns_bubble: "Bulle",
+  campaigns_bubble_open: "Ouvrir le formulaire",
+  campaigns_bubble_text: "Texte à côté de la bulle",
+  campaigns_bubble_text_hint: "Laissez vide pour afficher seulement la bulle.",
+  campaigns_bubble_default_booking: "Réserver un appel",
+  campaigns_bubble_default_signup: "S'inscrire",
+  campaigns_bubble_step1: "Une bulle ronde s'affiche en bas à droite de votre site, comme un chatbot",
+  campaigns_bubble_step2: "Le visiteur clique dessus : le formulaire s'ouvre. Un nouveau clic le referme, sans bloquer le site",
+  campaigns_bubble_step3: "Dans l'onglet Personnaliser, choisissez la couleur de la bulle et le texte affiché à côté",
+  campaigns_bubble_step4: "Collez le code juste avant la balise </body>, sur chaque page où la bulle doit apparaître",
   campaigns_code_to_embed: 'Code a integrer',
   campaigns_copy_code: 'Copier le code',
   campaigns_copy_full_page_link: 'Copier lien page entiere',
@@ -6456,6 +6476,16 @@ export const en: BusinessTranslations = {
   campaigns_iframe_step2: 'Paste it in your page HTML where you want to display the form',
   campaigns_iframe_step3: 'Adjust the height if necessary',
   campaigns_iframe_step4: 'The form automatically adapts to the container width',
+  campaigns_bubble: "Bubble",
+  campaigns_bubble_open: "Open the form",
+  campaigns_bubble_text: "Text next to the bubble",
+  campaigns_bubble_text_hint: "Leave empty to show only the bubble.",
+  campaigns_bubble_default_booking: "Book a call",
+  campaigns_bubble_default_signup: "Sign up",
+  campaigns_bubble_step1: "A round bubble appears at the bottom right of your site, like a chatbot",
+  campaigns_bubble_step2: "The visitor clicks it and the form opens. Another click closes it, without blocking the site",
+  campaigns_bubble_step3: "In the Customize tab, choose the bubble color and the text shown next to it",
+  campaigns_bubble_step4: "Paste the code just before the </body> tag, on every page where the bubble should appear",
   campaigns_code_to_embed: 'Code to embed',
   campaigns_copy_code: 'Copy code',
   campaigns_copy_full_page_link: 'Copy full page link',
