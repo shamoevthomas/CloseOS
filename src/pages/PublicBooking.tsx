@@ -170,8 +170,9 @@ export function PublicBooking() {
           d.multiBookingMaxPerPeriod = link.multi_booking_max_per_period ?? 1
           d.multiBookingGapDays = link.multi_booking_gap_days ?? 0
 
-          // Fallback: compute slots client-side if API doesn't return them (deployed API still uses freeMode)
-          if (!d.slots || d.slots.length === 0 || d.freeMode) {
+          // Repli si l'API ne renvoie pas de créneaux. Une liste VIDE est une vraie réponse (« rien de libre ») :
+          // ne pas recalculer ici, ce calcul ne voit pas Google Agenda et rouvrirait les jours bloqués.
+          if (!Array.isArray(d.slots) || d.freeMode) {
             const isOwnerLink = !link.team_member_id
             const today = new Date().toISOString().split('T')[0]
             const duration = d.duration || 30

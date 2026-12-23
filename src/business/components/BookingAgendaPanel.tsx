@@ -184,10 +184,15 @@ export function BookingAgendaPanel({
       }
     } else {
       for (const b of memberBusy) {
+        // Une journée off ou une nuit peut couvrir plusieurs jours : on affiche la part de ce jour-là.
         const start = new Date(b.start)
-        if (!isSameDay(start, date)) continue
         const end = new Date(b.end)
-        out.push({ id: `busy-${b.start}`, time: `${pad(start.getHours())}:${pad(start.getMinutes())} - ${pad(end.getHours())}:${pad(end.getMinutes())}`, title: busyLabel, kind: 'busy' })
+        const dayStart = new Date(date.getFullYear(), date.getMonth(), date.getDate())
+        const dayEnd = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1)
+        if (end <= dayStart || start >= dayEnd) continue
+        const from = start < dayStart ? '00:00' : `${pad(start.getHours())}:${pad(start.getMinutes())}`
+        const to = end >= dayEnd ? '24:00' : `${pad(end.getHours())}:${pad(end.getMinutes())}`
+        out.push({ id: `busy-${b.start}`, time: `${from} - ${to}`, title: busyLabel, kind: 'busy' })
       }
     }
 

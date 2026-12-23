@@ -8,6 +8,7 @@ import { fr as frLocale } from 'date-fns/locale'
 import Stripe from 'stripe'
 import { computeVisibleQuestionIds } from './_lib/questionnaireConditions.js'
 import { resolveDaySlots, type TempPeriod } from './_lib/temporaryAvailability.js'
+import { toBusyIntervals } from './_lib/google-busy.js'
 import { subPeriodEndIso } from './_lib/stripePeriod.js'
 import { cancelBusinessSubscriptions } from './_lib/cancelBusinessSubscriptions.js'
 
@@ -99,13 +100,7 @@ async function fetchGoogleCalendarEvents(accessToken: string, timeMin: string, t
     if (!res.ok) return []
     const data = await res.json()
 
-    return (data.items || [])
-      .filter((item: any) => item.start?.dateTime && item.end?.dateTime) // Skip all-day events
-      .filter((item: any) => item.transparency !== 'transparent') // Skip events marked as "available"
-      .map((item: any) => ({
-        start: item.start.dateTime,
-        end: item.end.dateTime,
-      }))
+    return toBusyIntervals(data.items, data.timeZone)
   } catch {
     return []
   }

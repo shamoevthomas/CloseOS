@@ -164,7 +164,7 @@ const clipToDay = (start: Date, end: Date, day: Date) => {
   return {
     startTime: avant ? '00:00' : hhmm(start),
     // 24:00 et non 23:59 : le bloc doit atteindre exactement le bas de la grille.
-    endTime: apres ? '24:00' : hhmm(end),
+    endTime: end >= finJour ? '24:00' : hhmm(end),
     continuesBefore: avant,
     continuesAfter: apres,
   }
